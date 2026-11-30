@@ -3,7 +3,8 @@
 # This tool handles NO credentials and hardcodes no secrets — it makes anonymous
 # guest-view reads against a public utility portal. So we simply extend the
 # default ruleset with no allowlisted secrets. If gitleaks ever flags something,
-# it's a real finding: remove it, don't allowlist it.
+# it's a real finding: remove it, don't allowlist it. The one exception is in
+# .gitleaksignore: a synthetic test JWT in two published commits.
 
 [extend]
 useDefault = true
