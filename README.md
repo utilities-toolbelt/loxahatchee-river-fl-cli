@@ -196,7 +196,7 @@ Or install the `loxahatchee-river-fl-cli` plugin from
 command.
 
 **Claude Desktop.** Download `lrfl-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/loxahatchee-river-fl-cli/releases/latest)
+[latest release](https://github.com/utilities-toolbelt/loxahatchee-river-fl-cli/releases/latest)
 and open it. It asks for your account number and nothing else, and passes it to the
 bundled `lrfl` as `$LRFL_ACCOUNT`.
 

@@ -9,6 +9,6 @@ use crate::error::AppError;
 use crate::update;
 
 pub fn run(ctx: &Ctx, args: &SelfUpdateArgs) -> Result<(), AppError> {
-    ctx.log("checking github releases for piekstra/loxahatchee-river-fl-cli…");
+    ctx.log("checking github releases for utilities-toolbelt/loxahatchee-river-fl-cli…");
     update::updater().run_noting(args, ctx.json, ctx.quiet, &pk_cli_mcp::restart_note("lrfl"))
 }

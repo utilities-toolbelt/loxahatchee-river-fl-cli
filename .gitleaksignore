@@ -1,0 +1,5 @@
+# A synthetic JWT in a unit test of decode_jwt_claims (made-up claims and the
+# signature "sig"): not a credential. The commits
+# are in published history, so they are ignored here rather than rewritten.
+c4094244b1e08b73926a35fea6429c6a4f9ff116:src/util.rs:generic-api-key:177
+03e1d1ae0d5744302e84ab90df57bcd0b6369cec:src/util.rs:generic-api-key:177
