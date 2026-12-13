@@ -26,21 +26,22 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "cookies"] }
 serde = { version = "1", features = ["derive"] }
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0", features = ["reqwest"] }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0" }
-pk-cli-utility = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0", features = ["mcp"] }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["reqwest"] }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-utility = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["mcp"] }
 # `lrfl mcp`: pk-cli-utility's shared utility/v1 tools, served over stdio or
 # 127.0.0.1 (DESIGN.md §1.9).
-pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0", features = ["stdio", "http"] }
-pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0" }
+pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["stdio", "http"] }
+pk-cli-documents = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
 serde_json = "1"
 pdf-extract = "0.12.0"
 
 [dev-dependencies]
 # The MCP profile's conformance checks, for the tests only.
-pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.29.0", features = ["test-util"] }
+pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["test-util"] }
 
 [profile.release]
 strip = true
