@@ -110,6 +110,8 @@ jobs:
             cargo build --release --locked --target "$t"
             exe=lrfl
             case "$t" in *windows*) exe=lrfl.exe ;; esac
+            # The shipped binary itself: no tests' key store, portal or clock.
+            sh scripts/check-release-binary.sh "target/$t/release/$exe"
             tar -C "target/$t/release" -czf "lrfl-$t.tar.gz" "$exe"
             sha256 "lrfl-$t.tar.gz" > "lrfl-$t.tar.gz.sha256"
             mkdir -p "bin/$t"

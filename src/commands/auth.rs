@@ -1,15 +1,20 @@
-//! `login` / `logout` / `whoami` — manage the keychain-backed login session.
+//! `auth login|logout|status|whoami|retry|key` for the profile of `--profile`, and `info`.
+//! `auth reset` needs no profile and is run in `main.rs`.
 
+use std::io::IsTerminal;
+
+use pk_cli_auth::password_guard::{RetryArgs, RetryDone, Sender};
 use pk_cli_auth::{AuthMethod, AuthStatus};
-use pk_cli_secrets::CredentialStore;
+use pk_cli_core::confirm;
+use serde_json::json;
 
-use crate::auth::session::ENV_PASSWORD;
-use crate::auth::Session;
-use crate::cli::AuthCmd;
+use crate::cli::{AuthCmd, BIN};
 use crate::commands::Ctx;
-use crate::config;
+use crate::config::{self, Config, Settings};
+use crate::credentials::Credentials;
 use crate::error::AppError;
 use crate::formatter;
+use crate::signin::Signin;
 use crate::util;
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), AppError> {
@@ -18,22 +23,57 @@ pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), AppError> {
         AuthCmd::Logout(args) => logout(ctx, args.forget),
         AuthCmd::Status => status(ctx),
         AuthCmd::Whoami => whoami(ctx),
+        AuthCmd::Retry(args) => retry(ctx, args),
+        AuthCmd::Key(args) => {
+            let code = ctx.signin(|s| s.store.check_keys(&s.profile, args, ctx.json))?;
+            match code {
+                0 => Ok(()),
+                // The document is out; an error returned would print another.
+                code => std::process::exit(code),
+            }
+        }
+        AuthCmd::Reset(_) => unreachable!("needs no profile, run in main"),
     }
 }
 
-/// `auth status` — canonical auth-status/v1. Reads are anonymous guest-view
-/// lookups, so no credential is *required*; one enables `accounts`/`whoami`.
+/// `auth status`: auth-status/v1 of the profile, with no request. Reads are anonymous
+/// guest-view lookups, so no credential is *required*; one enables `accounts`/`whoami`.
 pub fn status(ctx: &Ctx) -> Result<(), AppError> {
-    let login = ctx.session.resolve_login(ctx.login.as_deref()).ok();
-    let has_credential = login
-        .as_deref()
-        .map(|l| ctx.session.has_credential(l))
-        .unwrap_or(false);
-    let mut st = AuthStatus::new(false, true, AuthMethod::Password);
-    st.username = login;
-    st.credential_in_keychain = Some(has_credential);
-    st.emit(ctx.json);
-    Ok(())
+    ctx.signin(|s| {
+        let stored = s.stored()?;
+        let mismatch = s.check_owner(&stored).err();
+        let usable = stored.password.is_some()
+            && mismatch.is_none()
+            && stored.beside.guard.blocked(crate::signin::now()).is_none();
+        let mut st = AuthStatus::new(false, usable, AuthMethod::Password);
+        st.username = s.configured_username();
+        st.account = s.active.clone();
+        st.credential_in_keychain = Some(stored.password.is_some());
+        let record = stored.beside.guard.record();
+        if ctx.json {
+            let mut v = st.to_json();
+            v["profile"] = json!(s.name().as_str());
+            if let Some(block) = record {
+                v["password_block"] = serde_json::to_value(block.status())
+                    .map_err(|e| AppError::Other(format!("encoding the status: {e}")))?;
+            }
+            if let Some(e) = &mismatch {
+                v["mismatch"] = e.to_json()["error"].clone();
+            }
+            pk_cli_core::output::json(&v);
+        } else {
+            st.render();
+        }
+        if !ctx.quiet {
+            if let Some(block) = record {
+                eprintln!("{}", s.blocked(block));
+            }
+            if let Some(e) = &mismatch {
+                eprintln!("{e}");
+            }
+        }
+        Ok(())
+    })
 }
 
 /// `info` — cli-info/v1 capability discovery.
@@ -47,9 +87,10 @@ pub fn info(ctx: &Ctx) -> Result<(), AppError> {
         AuthInfo {
             required: false,
             method: "password".into(),
-            login_hint: Some("lrfl auth login".into()),
+            login_hint: Some("lrfl auth login --profile <NAME>".into()),
         },
         &[
+            "profiles",
             "summary",
             "account",
             "balance",
@@ -68,252 +109,183 @@ pub fn info(ctx: &Ctx) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn login(ctx: &Ctx) -> Result<(), AppError> {
-    let login = match ctx.session.resolve_login(ctx.login.as_deref()) {
-        Ok(l) => l,
-        Err(_) => util::prompt_line("Portal email")?,
-    };
-    let password = util::read_password(&format!("Password for {login}: "))?;
-    if password.is_empty() {
-        return Err(AppError::Usage(
-            "empty password — nothing to log in with".into(),
-        ));
-    }
-    ctx.log(&format!("authenticating {login}…"));
-    ctx.session.login(&ctx.api, &login, &password)?;
-    if Session::env_overrides(&password) {
-        eprintln!(
-            "warning: ${ENV_PASSWORD} is set to a different password and comes before the \
-             keychain, so commands will keep using it until you change or unset it"
-        );
-    }
-    if ctx.json {
-        println!(
-            "{}",
-            serde_json::json!({ "login": login, "logged_in": true, "store": "keychain" })
-        );
-    } else if !ctx.quiet {
-        println!("✓ logged in as {login} — password stored in the OS keychain");
-    }
-    Ok(())
-}
-
-pub fn logout(ctx: &Ctx, forget: bool) -> Result<(), AppError> {
-    let login = login_to_clear(ctx.session.resolve_login(ctx.login.as_deref()), forget)?;
-    let session = match &login {
-        Some(login) => ctx.session.logout(login),
-        None => Ok(false),
-    };
-    let (removed, token_removed) = if forget {
-        let token = CredentialStore::for_binary("lrfl").delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT);
-        let account = config::clear_default_account()
-            .map(drop)
-            .map_err(|e| AppError::Other(format!("removing the default account: {e}")));
-        // Before anything is printed, so a failure is the one JSON document of this call.
-        let (removed, token_removed) = finish_forget(session, token, account, ctx.quiet)?;
-        (removed, Some(token_removed))
-    } else {
-        (session?, None)
-    };
-    if ctx.json {
-        println!("{}", logout_json(login.as_deref(), removed, token_removed));
-    } else if !ctx.quiet {
-        match (&login, removed) {
-            (Some(login), true) => println!("✓ logged out {login}"),
-            (Some(login), false) => println!("no stored session for {login}"),
-            (None, _) => println!("no login to clear"),
-        }
-    }
-    Ok(())
-}
-
-/// The login a logout clears. A connector token can outlive a login, so `--forget` works with no
-/// login known. Any other failure to find one is still a failure.
-fn login_to_clear(
-    resolved: Result<String, AppError>,
-    forget: bool,
-) -> Result<Option<String>, AppError> {
-    match resolved {
-        Ok(login) => Ok(Some(login)),
-        Err(e) if forget && e.is_auth() => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// `auth logout --json`. `login` and `connector_token_removed` are left out when they have no
-/// value: no login was known, or this was not a `--forget`.
-fn logout_json(
-    login: Option<&str>,
-    removed: bool,
-    token_removed: Option<bool>,
-) -> serde_json::Value {
-    let mut out = serde_json::json!({ "removed": removed });
-    if let Some(login) = login {
-        out["login"] = login.into();
-    }
-    if let Some(token_removed) = token_removed {
-        out["connector_token_removed"] = token_removed.into();
-    }
-    out
-}
-
-/// The note a forget owes once the delete has answered, item or no item: a server on the variable
-/// never had an item to remove.
-fn note_owed(token: &Result<bool, AppError>, quiet: bool) -> Option<String> {
-    match token {
-        Ok(removed) if !quiet => Some(pk_cli_mcp::forget_note("lrfl", *removed)),
-        _ => None,
-    }
-}
-
-/// Whether `auth logout --forget` removed a session and a connector token. Nothing records whether
-/// `mcp --new-token` ran, so the token's delete is ungated. Every step is attempted and every failure
-/// reported here: none hides another, or the note that a removed token still needs, since a rerun
-/// finds no item.
-fn finish_forget(
-    session: Result<bool, AppError>,
-    token: Result<bool, AppError>,
-    account: Result<(), AppError>,
-    quiet: bool,
-) -> Result<(bool, bool), AppError> {
-    if let Some(note) = note_owed(&token, quiet) {
-        eprintln!("{note}");
-    }
-    match (session, token, account) {
-        (Ok(removed), Ok(token_removed), Ok(())) => Ok((removed, token_removed)),
-        (Ok(_), Ok(_), Err(e)) => Err(e),
-        (session, token, account) => {
-            let mut failed = Vec::new();
-            if let Err(e) = session {
-                failed.push(format!(
-                    "the stored session could not be removed ({})",
-                    e.message()
-                ));
-            }
-            if let Err(e) = token {
-                failed.push(format!(
-                    "the connector token of `lrfl mcp --http` could not be removed ({}) and would \
-                     still open the connector",
-                    e.message()
-                ));
-            }
-            if let Err(e) = account {
-                failed.push(e.message().to_string());
-            }
-            Err(AppError::Keychain(format!(
-                "{}; run `lrfl auth logout --forget` again",
-                failed.join(", and ")
+/// The profile's login: the one it has, or for a profile that has none `--email` or one
+/// typed at the screen, which is kept as its own. The adopted profile's is the name its
+/// password is kept under.
+fn email(s: &Signin<'_>, given: Option<&str>) -> Result<String, AppError> {
+    let given = given.map(str::trim).filter(|e| !e.is_empty());
+    match (s.configured_username(), given) {
+        (Some(now), Some(given)) if !now.eq_ignore_ascii_case(given) => {
+            Err(AppError::Usage(format!(
+                "profile `{}` is for another login; another login is another profile (`{BIN} \
+                 profiles add <NAME>`)",
+                s.name()
             )))
         }
+        (Some(now), _) => Ok(now),
+        (None, Some(given)) => keep_email(s, given),
+        (None, None) => {
+            let typed = util::prompt_line("Portal email")?;
+            keep_email(s, &typed)
+        }
     }
 }
 
+fn keep_email(s: &Signin<'_>, email: &str) -> Result<String, AppError> {
+    let profile = s.name();
+    s.set_username(email);
+    config::store().update(|cfg: &mut Config| {
+        let mut settings: Settings = cfg.profiles.settings(profile)?;
+        settings.email = Some(email.to_string());
+        cfg.profiles.set_settings(profile, &settings)
+    })?;
+    Ok(email.to_string())
+}
+
+/// `auth login`: the password given is stored with the try it gets, so one the portal
+/// refuses is on record and nothing sends it again.
+pub fn login(ctx: &Ctx) -> Result<(), AppError> {
+    ctx.signin(|s| {
+        s.store.before_signin(&s.profile)?;
+        let login = email(s, ctx.cli.email.as_deref())?;
+        let password = util::read_password(&format!("Password for {login}: "))?;
+        if password.is_empty() {
+            return Err(AppError::Usage(
+                "empty password — nothing to log in with".into(),
+            ));
+        }
+        ctx.log(&format!("authenticating {login}…"));
+        s.store.lock.hold(|| {
+            s.latest()?;
+            let mut latest = Credentials::new_password(&login, &password)?;
+            s.send(&ctx.api, &mut latest, Sender::Run).map(drop)
+        })?;
+        if ctx.json {
+            println!(
+                "{}",
+                json!({
+                    "login": login,
+                    "profile": s.name().as_str(),
+                    "logged_in": true,
+                    // Where the password is: the item from before profiles, or the vault.
+                    "store": if s.profile.legacy_credential().is_some() { "keychain" } else { "vault" },
+                })
+            );
+        } else if !ctx.quiet {
+            println!(
+                "✓ logged in as {login} — password stored for profile `{}`",
+                s.name()
+            );
+        }
+        Ok(())
+    })
+}
+
+/// `auth logout` removes the profile's password and what came of its last try, by name,
+/// with no request: the portal keeps no session to end. `--forget` also removes the
+/// connector token of `lrfl mcp --http`. The profile stays.
+pub fn logout(ctx: &Ctx, forget: bool) -> Result<(), AppError> {
+    ctx.signin(|s| {
+        let login = s.configured_username();
+        let removed = s.store.lock.forget(|| s.store.delete(&s.profile))?;
+        s.store.vault.clear_if_empty()?;
+        let token = match forget {
+            true => Some(
+                pk_cli_secrets::CredentialStore::for_binary(BIN)
+                    .delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT),
+            ),
+            false => None,
+        };
+        if ctx.json {
+            let mut out = json!({ "removed": removed, "profile": s.name().as_str() });
+            if let Some(login) = &login {
+                out["login"] = login.as_str().into();
+            }
+            if let Some(Ok(token_removed)) = &token {
+                out["connector_token_removed"] = (*token_removed).into();
+            }
+            println!("{out}");
+        } else if !ctx.quiet {
+            match removed {
+                true => println!("✓ removed the password stored for profile `{}`", s.name()),
+                false => println!("no password was stored for profile `{}`", s.name()),
+            }
+        }
+        if let (Some(Ok(token_removed)), false) = (&token, ctx.quiet) {
+            eprintln!("{}", pk_cli_mcp::forget_note(BIN, *token_removed));
+        }
+        match token {
+            Some(Err(e)) => Err(AppError::Keychain(format!(
+                "the connector token of `lrfl mcp --http` could not be removed ({}) and would \
+                 still open the connector; run `lrfl auth logout --forget --profile {}` again",
+                e.message(),
+                s.name()
+            ))),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// `auth retry`: a person has the stored password sent once more, after a try that stops
+/// every command from doing so.
+fn retry(ctx: &Ctx, args: &RetryArgs) -> Result<(), AppError> {
+    ctx.signin(|s| {
+        confirm::require_confirmable(
+            args.force,
+            std::io::stdin().is_terminal(),
+            "send the stored password once more",
+        )?;
+        let stored = s.stored()?;
+        let Some(block) = stored.beside.guard.record().cloned() else {
+            let done = RetryDone::nothing(stored.password.is_some(), None);
+            if ctx.json {
+                pk_cli_core::output::json(&serde_json::to_value(&done).unwrap_or_default());
+            } else if !ctx.quiet {
+                eprintln!(
+                    "nothing to retry: no failed try holds back the password of profile `{}`",
+                    s.name()
+                );
+            }
+            return Ok(());
+        };
+        confirm::confirm(
+            args.force,
+            &format!(
+                "The password was sent on {} and the portal {}. Send it once more? Failed \
+                 sign-ins can lock the login",
+                block.at,
+                block.why.said()
+            ),
+        )?;
+        s.store.lock.hold(|| {
+            let mut latest = s.latest()?;
+            s.check_owner(&latest)?;
+            s.send(&ctx.api, &mut latest, Sender::Person(&block))
+                .map(drop)
+        })?;
+        if ctx.json {
+            pk_cli_core::output::json(
+                &serde_json::to_value(RetryDone::new(None)).unwrap_or_default(),
+            );
+        } else if !ctx.quiet {
+            eprintln!("signed in; commands send the password again");
+        }
+        Ok(())
+    })
+}
+
+/// `auth whoami`: signs in once and shows the identity the portal's token names.
 pub fn whoami(ctx: &Ctx) -> Result<(), AppError> {
-    let login = ctx.session.resolve_login(ctx.login.as_deref()).ok();
-    match &login {
-        Some(l) if ctx.session.has_credential(l) => {
-            ctx.log("verifying the stored session with the portal…");
-            // Minting a token both confirms the credential still works and yields
-            // the identity claims to display.
-            let token = ctx.session.access_token(&ctx.api, l)?;
-            let claims = util::decode_jwt_claims(&token);
-            formatter::print_whoami(Some(l), claims.as_ref(), ctx.json);
+    ctx.signin(|s| {
+        let login = s.configured_username();
+        if s.stored()?.password.is_none() {
+            formatter::print_whoami(login.as_deref(), None, ctx.json);
+            return Ok(());
         }
-        other => formatter::print_whoami(other.as_deref(), None, ctx.json),
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{finish_forget, login_to_clear, logout_json, note_owed};
-    use crate::error::AppError;
-    use serde_json::json;
-
-    #[test]
-    fn only_a_forget_goes_on_with_no_login_known() {
-        let none = || Err(AppError::Auth("not logged in".into()));
-        assert_eq!(login_to_clear(none(), true).unwrap(), None);
-        assert_eq!(login_to_clear(none(), false).unwrap_err().exit_code(), 3);
-        let known = login_to_clear(Ok("dummy@example.com".into()), false).unwrap();
-        assert_eq!(known.as_deref(), Some("dummy@example.com"));
-    }
-
-    #[test]
-    fn any_other_failure_to_find_a_login_stays_a_failure() {
-        let broken = Err(AppError::Keychain("denied".into()));
-        assert!(login_to_clear(broken, true).is_err());
-    }
-
-    #[test]
-    fn the_json_answer_holds_only_what_has_a_value() {
-        let plain = logout_json(Some("dummy@example.com"), true, None);
-        assert_eq!(
-            plain,
-            json!({"login": "dummy@example.com", "removed": true})
-        );
-        let forgot = logout_json(None, false, Some(true));
-        assert_eq!(
-            forgot,
-            json!({"removed": false, "connector_token_removed": true})
-        );
-    }
-
-    #[test]
-    fn a_forget_owes_the_note_whatever_the_keychain_held() {
-        let removed = note_owed(&Ok(true), false).unwrap();
-        assert!(removed.contains("keeps accepting the token"), "{removed}");
-        let none = note_owed(&Ok(false), false).unwrap();
-        assert!(none.contains("held no"), "{none}");
-        assert!(none.contains("$LRFL_MCP_TOKEN"), "{none}");
-        assert_eq!(note_owed(&Ok(true), true), None);
-        let denied = Err(AppError::Keychain("denied".into()));
-        assert_eq!(note_owed(&denied, false), None);
-    }
-
-    #[test]
-    fn a_forget_that_could_not_remove_the_connector_token_says_so() {
-        let denied = AppError::Keychain("denied".into());
-        let says = finish_forget(Ok(true), Err(denied), Ok(()), true)
-            .unwrap_err()
-            .to_string();
-        assert!(says.contains("connector token"), "{says}");
-        assert!(says.contains("`lrfl auth logout --forget`"), "{says}");
-        assert!(says.contains("denied"), "{says}");
-    }
-
-    #[test]
-    fn no_failure_of_a_forget_hides_another() {
-        let says = finish_forget(
-            Err(AppError::Keychain("locked".into())),
-            Err(AppError::Keychain("denied".into())),
-            Err(AppError::Other("read-only".into())),
-            true,
-        )
-        .unwrap_err()
-        .to_string();
-        for cause in ["locked", "denied", "read-only"] {
-            assert!(says.contains(cause), "{says}");
-        }
-        let e = finish_forget(
-            Ok(true),
-            Ok(true),
-            Err(AppError::Other("read-only".into())),
-            true,
-        )
-        .unwrap_err();
-        assert!(e.to_string().contains("read-only"), "{e}");
-    }
-
-    #[test]
-    fn a_forget_says_what_it_removed() {
-        assert_eq!(
-            finish_forget(Ok(true), Ok(true), Ok(()), true).unwrap(),
-            (true, true)
-        );
-        assert_eq!(
-            finish_forget(Ok(false), Ok(false), Ok(()), true).unwrap(),
-            (false, false)
-        );
-    }
+        ctx.log("verifying the stored password with the portal…");
+        let token = s.connect(&ctx.api)?;
+        let claims = util::decode_jwt_claims(&token);
+        formatter::print_whoami(login.as_deref(), claims.as_ref(), ctx.json);
+        Ok(())
+    })
 }

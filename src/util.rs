@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::auth::Secret;
 use crate::error::AppError;
+use pk_cli_secrets::Secret;
 
 /// Read a secret (the password) from a no-echo TTY prompt, or from stdin if piped.
 pub fn read_password(prompt: &str) -> Result<Secret, AppError> {
@@ -27,7 +27,7 @@ pub fn read_password(prompt: &str) -> Result<Secret, AppError> {
 pub fn prompt_line(label: &str) -> Result<String, AppError> {
     if !std::io::stdin().is_terminal() {
         return Err(AppError::Usage(format!(
-            "{label} required — pass --email or set $LRFL_EMAIL"
+            "{label} required — pass --email <EMAIL>"
         )));
     }
     eprint!("{label}: ");

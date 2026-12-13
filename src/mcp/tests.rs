@@ -46,8 +46,8 @@ impl Fixtures {
 }
 
 impl Portal for Fixtures {
-    fn default_account(&self) -> Option<String> {
-        self.default_account.clone()
+    fn default_account(&self) -> Result<Option<String>, AppError> {
+        Ok(self.default_account.clone())
     }
 
     fn utility_account(&self, id: &AccountId) -> Result<Value, AppError> {

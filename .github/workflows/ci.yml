@@ -29,11 +29,13 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: make lint
       - name: test
-        run: cargo test --all
+        run: make test
       - name: build
         run: cargo build --release
+      - name: no test hooks in the release build
+        run: sh scripts/check-release-binary.sh target/release/lrfl
 
   security:
     name: audit / deny / secrets

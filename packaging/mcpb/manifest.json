@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "lrfl",
   "display_name": "Loxahatchee River District (lrfl)",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Read-only access to your own Loxahatchee River District balance, bills, payments and metered use, through the open-source lrfl CLI.",
-  "long_description": "Ask Claude about your Loxahatchee River District account: what you owe and when it is due, what recent bills came to and whether they are paid, which payments were recorded, and your metered use. Four read-only tools, loxahatchee_balance, loxahatchee_bills, loxahatchee_payments and loxahatchee_usage; nothing can make a payment or change your account. It reads the account number you enter here through the district's anonymous lookup, so it asks for no password and holds none. What the tools return (balance, bills, payments, usage, account number) goes to Claude as part of your conversation. Unofficial; not affiliated with the Loxahatchee River District.",
+  "long_description": "Ask Claude about your Loxahatchee River District account: what you owe and when it is due, what recent bills came to and whether they are paid, which payments were recorded, and your metered use. Four read-only tools, loxahatchee_balance, loxahatchee_bills, loxahatchee_payments and loxahatchee_usage; nothing can make a payment or change your account. It reads the account of the lrfl profile you name here, or an account number you give in each request, through the district's anonymous lookup, so it asks for no password and holds none. What the tools return (balance, bills, payments, usage, account number) goes to Claude as part of your conversation. Unofficial; not affiliated with the Loxahatchee River District.",
   "author": {
     "name": "piekstra",
     "url": "https://github.com/piekstra"
@@ -30,29 +30,26 @@
     "mcp_config": {
       "command": "${__dirname}/server/lrfl",
       "args": [
-        "mcp"
+        "mcp",
+        "--profile",
+        "${user_config.profile}"
       ],
-      "env": {
-        "LRFL_ACCOUNT": "${user_config.account}"
-      },
       "platform_overrides": {
         "win32": {
           "command": "${__dirname}/server/lrfl.exe",
           "args": [
-            "mcp"
-          ],
-          "env": {
-            "LRFL_ACCOUNT": "${user_config.account}"
-          }
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
+          ]
         },
         "linux": {
           "command": "${__dirname}/server/linux/lrfl",
           "args": [
-            "mcp"
-          ],
-          "env": {
-            "LRFL_ACCOUNT": "${user_config.account}"
-          }
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
+          ]
         }
       }
     }
@@ -84,11 +81,12 @@
     ]
   },
   "user_config": {
-    "account": {
+    "profile": {
       "type": "string",
-      "title": "Account number",
-      "description": "Your account number, NNNNNNN-N, as printed on your bill.",
-      "required": true
+      "title": "lrfl profile",
+      "description": "The lrfl profile whose account a request that names none reads (`lrfl profiles list`; set its account with `lrfl --profile <NAME> config set-account`). Left empty, every request names its account.",
+      "required": false,
+      "default": ""
     }
   }
 }

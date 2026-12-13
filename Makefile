@@ -10,10 +10,11 @@ build:
 	@$(SIGN)
 
 test:
-	cargo test
+	cargo test --all --features test-keys
 
 lint:
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --all-targets --features test-keys -- -D warnings
+	cargo clippy -- -D warnings
 
 fmt:
 	cargo fmt --all
@@ -23,8 +24,13 @@ fmt-check:
 
 check: fmt-check lint test
 
+# The release build has no tests' key store and no test portal (the feature
+# `test-keys`), so a variable cannot move its keychain or its hosts.
+smoke: SIGN_TARGET = target/release/$(BIN)
 smoke:
 	cargo build --release
+	@$(SIGN)
+	@sh scripts/check-release-binary.sh target/release/$(BIN)
 	./target/release/$(BIN) --version
 	./target/release/$(BIN) --help >/dev/null
 	./target/release/$(BIN) mcp --list-tools >/dev/null

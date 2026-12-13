@@ -1,13 +1,18 @@
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
+
+/// The binary's name: its keychain service, vault and messages.
+pub const BIN: &str = "lrfl";
 
 /// View account, billing, and payment information for Loxahatchee River District
 /// utilities from the command line.
 ///
 /// Reads are the same anonymous guest-view lookups the portal makes before you
 /// log in — no account or password required. You identify an account by its
-/// number (`NNNNNNN-N`); set a default once with `lrfl config set-account` and
-/// most commands need no argument.
+/// number (`NNNNNNN-N`), or set one for a profile with `lrfl --profile <NAME> config
+/// set-account` and name the profile instead.
 #[derive(Parser, Debug)]
 #[command(name = "lrfl", version, about, long_about = None)]
 pub struct Cli {
@@ -31,22 +36,26 @@ pub struct Cli {
     #[arg(long, global = true, env = "LRFL_WIPP_ID", default_value_t = crate::client::DEFAULT_WIPP_ID.to_string())]
     pub wipp_id: String,
 
-    /// Login email for authenticated commands. Falls back to $LRFL_EMAIL, then
-    /// the email saved by `lrfl login`.
-    #[arg(long, global = true, env = "LRFL_EMAIL")]
+    #[command(flatten)]
+    pub profile: ProfileArg,
+
+    /// The portal login (email), for `auth login` of a profile that has none. Any other
+    /// command refuses it: it takes the login of `--profile`.
+    #[arg(long, global = true, value_name = "EMAIL")]
     pub email: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,
 }
 
-/// The account-number argument shared by most commands: an optional positional
-/// that falls back to `$LRFL_ACCOUNT`, then the saved default account.
+/// The account-number argument shared by most commands. Given, it needs no profile and
+/// reads no keychain item. Left out, it needs `--profile`: that profile's account, or the
+/// one account linked to its login.
 #[derive(clap::Args, Debug)]
 pub struct AccountArg {
-    /// Utility account number, `NNNNNNN-N` (e.g. 1234567-0). Falls back to
-    /// $LRFL_ACCOUNT, then the default set via `lrfl config set-account`.
-    #[arg(value_name = "ACCOUNT", env = "LRFL_ACCOUNT")]
+    /// Utility account number, `NNNNNNN-N` (e.g. 1234567-0). Without it, the account of
+    /// `--profile`.
+    #[arg(value_name = "ACCOUNT")]
     pub account: Option<String>,
 }
 
@@ -160,17 +169,21 @@ pub enum Command {
     /// Show district info: name, billed services, payment options, contact.
     District,
 
-    /// Manage the saved default account number (stored in plain config, not a secret).
+    /// The account number a profile reads when a command names none (not a secret).
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
 
-    /// Credential management: login, logout, status, whoami.
+    /// Credential management: login, logout, status, whoami, retry, key, reset.
     #[command(subcommand)]
     Auth(AuthCmd),
 
-    /// Log in with your portal email + password (stored in the OS keychain).
+    /// The profiles, one for each portal login: list, add, rename, remove, adopt.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
+
+    /// Log in with your portal email + password, for `--profile`.
     ///
     /// Hidden alias for `auth login` (the canonical piekstra-cli/1 spelling),
     /// kept for back-compat.
@@ -234,10 +247,8 @@ pub enum BillsCmd {
         /// Omit and pass `--all` to download every discoverable period.
         #[arg(value_name = "PERIOD-ID")]
         period_id: Option<String>,
-        /// Account number, `NNNNNNN-N`. Falls back to `$LRFL_ACCOUNT`, then
-        /// the default set via `lrfl config set-account`, then your logged-in
-        /// linked account.
-        #[arg(value_name = "ACCOUNT", env = "LRFL_ACCOUNT")]
+        /// Account number, `NNNNNNN-N`. Without it, the account of `--profile`.
+        #[arg(value_name = "ACCOUNT")]
         account: Option<String>,
         /// Download every listed period into `-o DIR` (or the current dir).
         #[arg(long, conflicts_with = "period_id")]
@@ -270,9 +281,8 @@ pub enum DocumentsCmd {
         /// `2026-05-13`. Omit and pass `--all` to download every one.
         #[arg(value_name = "ID")]
         id: Option<String>,
-        /// Account number, `NNNNNNN-N` (falls back to `$LRFL_ACCOUNT`, config,
-        /// or your linked account).
-        #[arg(value_name = "ACCOUNT", env = "LRFL_ACCOUNT")]
+        /// Account number, `NNNNNNN-N`. Without it, the account of `--profile`.
+        #[arg(value_name = "ACCOUNT")]
         account: Option<String>,
         /// Download every statement into `-o DIR` (or the current dir).
         #[arg(long, conflicts_with = "id")]
@@ -286,26 +296,39 @@ pub enum DocumentsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
-    /// Log in with your portal email + password (stored in the OS keychain).
+    /// Store the profile's portal password with the try it gets: one the portal refuses
+    /// is kept on record, and nothing sends it again. `--email` names the login of a
+    /// profile that has none.
     Login,
-    /// Log out: remove the stored credential from the keychain. `--forget` also removes the
-    /// connector token and the default account.
+    /// Remove the profile's stored password; nothing is sent to the portal. `--forget`
+    /// also removes the `mcp --http` connector token.
     Logout(pk_cli_auth::LogoutArgs),
-    /// Credential and session status (auth-status/v1 with --json).
+    /// Credential status (auth-status/v1 with --json). Sends nothing.
     Status,
     /// Show who you're logged in as (identity from the session token).
     Whoami,
+    /// Send the stored password once more, after a try that did not sign in stopped every
+    /// command from doing so (auth-retry/v1). Asks first.
+    Retry(pk_cli_auth::password_guard::RetryArgs),
+    /// Read the keychain items the profile needs, so that a new build's dialogs are
+    /// answered at the screen (auth-key/v1).
+    Key(pk_cli_auth::KeyArgs),
+    /// Remove every stored password and the vault's key, for every profile, and the
+    /// passwords from before profiles. Asks first.
+    Reset(pk_cli_auth::reset::ResetArgs),
 }
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
-    /// Save a default account so commands can be run without an ACCOUNT argument.
+    /// Set the account `--profile` reads when a command names none.
     SetAccount {
         /// Utility account number, `NNNNNNN-N`.
         account: String,
     },
-    /// Forget the saved default account.
+    /// Forget the account of `--profile`.
     Clear,
-    /// Show the current default account and where it's stored.
+    /// Show the config: `default_account` and where it is stored; with `--profile` that
+    /// profile's name, login and account, without it the profiles' names alone (no
+    /// logins).
     Show,
 }

@@ -29,10 +29,12 @@ Requires a recent stable Rust toolchain.
 ## Quick start
 
 ```sh
-# Remember your account so later commands need no argument:
-lrfl config set-account 1234567-0
+lrfl balance 1234567-0       # what do I owe? No profile, no login, nothing stored.
 
-lrfl balance                 # what do I owe?
+# Or keep the account in a profile, and name the profile instead:
+lrfl profiles add home
+lrfl --profile home config set-account 1234567-0
+lrfl --profile home balance  # the same read
 lrfl charges                 # per-service detail, meter readings, usage
 lrfl history --years 2       # recent payments
 lrfl status                  # which services are active
@@ -51,8 +53,10 @@ lrfl bills get --all -o ./bills/    # download every listed period into ./bills/
 for full detail — or pass `--full` to `search` to fold that detail into each
 match in one shot (it fetches a bill per match, so it caps to a small result set).
 
-You can always pass an account explicitly (`lrfl balance 1234567-0`), or set
-`$LRFL_ACCOUNT` instead of saving a default.
+Every read above takes the account as its argument. Without one it needs
+`--profile <NAME>` and reads that profile's account, or the one utility account linked
+to its login. A read that names the account needs no profile and reads no keychain
+item. The examples above without an account assume `--profile home`.
 
 ## Commands
 
@@ -73,44 +77,95 @@ You can always pass an account explicitly (`lrfl balance 1234567-0`), or set
 | `lrfl documents download <ID> [ACCT]` | Download a statement PDF by id; `-o PATH` (`-` for stdout), or `--all -o DIR`. With `--json`, emits `document-download/v1` / `document-download-batch/v1` |
 | `lrfl search <ADDR>` | Find accounts by street/property address (`--limit N`; `-b/--balances` adds each match's balance; `--full` folds in each match's bill detail) — no login |
 | `lrfl district` | District info: billed services, payment options, contact |
-| `lrfl config …` | `set-account`, `show`, `clear` the saved default account |
-| `lrfl login` / `logout` / `whoami` | Manage a logged-in session (credential in the OS keychain) |
-| `lrfl accounts [-b/--balances]` | Utility accounts linked to your login (with amounts due) — requires login |
+| `lrfl profiles …` | `list`, `add`, `rename`, `remove`, `adopt`, `leftovers`: one profile per portal login |
+| `lrfl config …` | `set-account`, `clear` the account of `--profile`; `show` the config |
+| `lrfl auth …` | `login`, `logout`, `status`, `whoami`, `retry`, `key`, `reset`, for `--profile` |
+| `lrfl accounts [-b/--balances]` | Utility accounts linked to the login of `--profile` (with amounts due) |
 | `lrfl self-update` | Update `lrfl` to the latest GitHub release (`--check` to only check) |
 | `lrfl completions <shell>` | Print a shell completion script |
 | `lrfl mcp [--http --port N] [--new-token]` | Serve read-only tools to Claude over MCP (see [Use with Claude](#use-with-claude)) |
 
 ### Logging in
 
-Guest reads (`balance`, `charges`, `history`, …) need no login. Logging in adds
-`whoami` and `accounts` (the utility accounts linked to your portal login):
+Guest reads (`balance`, `charges`, `history`, …) need no login. A login adds `whoami`
+and `accounts` (the utility accounts linked to your portal login). Each login is a
+profile, and every command that uses it names one with `--profile <NAME>`: there is no
+default, also with one profile.
 
 ```sh
-lrfl login                    # prompts for email + password (no-echo)
-lrfl whoami                   # who you're logged in as (name, user id)
-lrfl accounts --balances      # linked accounts, with what you owe on each
-lrfl logout                   # removes the stored session
-lrfl auth logout --forget     # also the connector token and the default account
+lrfl profiles add home
+lrfl --profile home auth login --email you@example.com   # prompts for the password (no echo)
+lrfl --profile home auth whoami          # who you're logged in as (name, user id)
+lrfl --profile home accounts --balances  # linked accounts, with what you owe on each
+lrfl --profile home auth logout          # removes the stored password; sends nothing
 ```
 
-Once you're logged in, the account-scoped commands need **no account argument** —
-`lrfl balance`, `charges`, `history`, `status`, `pay` fall back to the utility
-account linked to your login (as long as you haven't set a different default with
-`config set-account`). If your login has more than one linked account, they'll ask
-you to pick one.
+The password can come on stdin instead of the prompt
+(`printf '%s' "$PW" | lrfl --profile home auth login`). A profile without an account of
+its own reads the one utility account linked to its login; with more than one, name it.
 
 Loxahatchee logins go through the district's SunGard/FIS identity provider, whose
 session is cookie-based with no long-lived token to persist. So `lrfl` stores your
-**password in the OS keychain** (macOS Keychain) and performs a fresh login to
-mint a short-lived token at the start of each authenticated command — nothing
-expirable is kept, and the password is never written to disk in plaintext.
-`--email` / `$LRFL_EMAIL` pick the account; `$LRFL_PASSWORD` can supply the
-password in headless/CI use. You can pipe the password on stdin
-(`printf '%s' "$PW" | lrfl login --email you@example.com`) for scripting.
+password, in the OS keychain or in a vault encrypted under a key kept there, and signs
+in once at the start of each command that needs the login.
 
-> On macOS the first authenticated command after installing (or upgrading) the
-> binary shows a Keychain permission prompt — click **Always Allow** so future
-> runs don't ask again. This is macOS tying keychain access to each build.
+### When the password is sent
+
+`auth login` stores the password with the try it gets. After a try that did not sign
+in, later commands send nothing and stop with one of these reasons:
+
+| `error.reason` | What to do |
+|---|---|
+| `password_refused` | the portal refused it (HTTP 400 or 401): `lrfl --profile <NAME> auth login` with the password you use at the portal |
+| `account_locked` | unlock the login at the portal, then `lrfl --profile <NAME> auth retry` |
+| `password_needs_person` | an expired or temporary password: finish it at the portal, then `auth retry` |
+| `password_outcome_unknown` | no answer, or HTTP 500: sent once more after about 15 minutes, then not again until `auth retry` |
+| `account_mismatch` | the stored password is of another login |
+
+**About HTTP 500.** The portal sometimes answers wrong credentials with a 500 instead
+of a 400, so a 500 is not taken as a refusal. lrfl sends the password one more time
+after about 15 minutes, in case the portal was only failing, and then stops. So a wrong
+password can be tried twice before lrfl stops: if your login locks after two failed
+tries, that is why. Run `lrfl --profile <NAME> auth login` with the right password
+instead of waiting.
+
+`lrfl --profile <NAME> auth retry` sends the password once more after you confirm it
+(`--force` without a terminal). After a connection failure, where nothing reached the
+portal, the next command tries again at once. With `--json`, `auth status` has
+`password_block` while a try holds the password back.
+
+The JSON documents of `auth`:
+
+| Command | Document |
+|---|---|
+| `auth status --json` | `auth-status/v1`, extended with `profile`, and with `password_block` and `mismatch` when there is one |
+| `auth login --json` | `{login, profile, logged_in, store}`; `store` is `keychain` for the profile that adopted the login from before 0.9.0, `vault` for any other |
+| `auth logout --json` | `{removed, profile, login, connector_token_removed}`; `profile` is new |
+| `auth retry`, `auth key`, `auth reset` | new: `auth-retry/v1`, `auth-key/v1`, `auth-reset/v1` |
+
+`lrfl --profile <NAME> auth key` reads the keychain items the profile needs, so that a
+new build's dialogs are answered at the screen; without a terminal a keychain read ends
+after 60 seconds with exit 3 (`key_not_read`). `lrfl auth reset` removes every stored
+password and the vault's key, for every profile.
+
+### Upgrading from a release before 0.9.0
+
+```sh
+lrfl profiles adopt home       # once: the login and the account you have become `home`
+lrfl --profile home auth key   # at the screen: answer each dialog with Always Allow
+```
+
+Then pass `--profile home` wherever a command names no account. The password stays in
+its keychain item (`com.piekstra.loxahatchee-river-fl`, named by the login), and the
+login and account stay in `~/.config/loxahatchee-cli/session-email` and `account`;
+`config.json` beside them holds the profiles. `$LRFL_EMAIL`, `$LRFL_PASSWORD` and
+`$LRFL_ACCOUNT` are no longer read by the commands, and say so on stderr when set; `--email`
+is taken by `auth login` alone, and any other command refuses it with the way on.
+`profiles adopt` takes over the account of the release before once; `config clear` then
+clears it for good. **Going back**: install the earlier release; it finds the password and
+both files, and ignores `config.json`. If this release recorded a refused password and
+the earlier one stored another meanwhile, commands stay stopped after the next upgrade
+until `auth retry` or `auth login`.
 
 ### Staying up to date
 
@@ -181,15 +236,18 @@ go to **stderr**, so `| jq` is always safe.
 `lrfl mcp` serves four read-only tools to Claude over MCP: `loxahatchee_balance`,
 `loxahatchee_bills`, `loxahatchee_payments` and `loxahatchee_usage`. Nothing can make
 a payment or change your account. The tools read an account by its number, as the
-commands do, so they need no sign-in and hold no password; set a default, or name the
-number when you ask. Bills are the current period and up to three before it. Usage
+commands do, so they need no sign-in and hold no password. A request names the
+account, or the server's `--profile` gives its account as the default. Bills are the current period and up to three before it. Usage
 exists only for metered services, in the district's own meter units.
 
-**Claude Code.** After `lrfl config set-account 1234567-0`:
+**Claude Code.** After `lrfl --profile home config set-account 1234567-0`:
 
 ```sh
-claude mcp add loxahatchee -- lrfl mcp
+claude mcp add loxahatchee -- lrfl mcp --profile home
 ```
+
+Without `--profile` there is no default: every request names its account. No variable
+or file chooses one.
 
 Or install the `loxahatchee-river-fl-cli` plugin from
 [claude-plugins](https://github.com/piekstra/claude-plugins), which runs the same
@@ -197,8 +255,22 @@ command.
 
 **Claude Desktop.** Download `lrfl-<version>.mcpb` from the
 [latest release](https://github.com/utilities-toolbelt/loxahatchee-river-fl-cli/releases/latest)
-and open it. It asks for your account number and nothing else, and passes it to the
-bundled `lrfl` as `$LRFL_ACCOUNT`.
+and open it. It asks for an lrfl profile and nothing else. Filled, it passes
+`--profile` and that profile's account is the default; left empty, every request names
+its account.
+
+**Upgrading the extension from a release before 0.9.0.** The old one keeps working until
+you install the new one: it bundles its own `lrfl`. The new one has no account field.
+Before installing it, give a profile the account it read:
+
+```sh
+lrfl profiles adopt home                           # or: lrfl profiles add home
+lrfl --profile home config set-account 1234567-0   # the account the extension had
+```
+
+Then install the new `.mcpb` and put `home` in its "lrfl profile" field (Settings >
+Extensions > Loxahatchee River District (lrfl) > Configure). Or leave the field empty and name the account in
+each request.
 
 Any other MCP client that launches a local server can run `lrfl mcp`.
 
@@ -244,11 +316,11 @@ surface them. The tool faithfully renders what the provider makes available; it
 doesn't invent redaction the provider doesn't enforce. If you paste output
 somewhere public, sanitizing it is your call.
 
-The only secret the tool stores is your portal **password**, in the OS keychain
-(the FIS session model exposes no long-lived token to keep instead) — never in a
-plaintext file, and redacted/zeroized in memory. Non-secret state — your default
-account number and login email — lives in plain files under
-`~/.config/loxahatchee-cli/`. Guest reads store nothing at all.
+The only secret the tool stores is each profile's portal **password**, in the OS
+keychain or in a vault encrypted under a key kept there (the FIS session model exposes
+no long-lived token to keep instead) — never in a plaintext file, and redacted/zeroized
+in memory. Non-secret state — each profile's login email and account — lives in
+`~/.config/loxahatchee-cli/config.json`. Guest reads store nothing at all.
 
 ## Global flags
 
@@ -259,7 +331,7 @@ account number and login email — lives in plain files under
 | `-q, --quiet` | Suppress non-error stderr |
 | `--no-color` | Disable ANSI color (reserved) |
 | `--wipp-id <ID>` | WIPP tenant id (default `LOXA`; or `$LRFL_WIPP_ID`) |
-| `--email <EMAIL>` | Login email for authenticated commands (or `$LRFL_EMAIL`) |
+| `--profile <NAME>` | The profile: its login and account. Needed by every command that uses either |
 | `-V, --version` | Print version |
 | `-h, --help` | Help |
 

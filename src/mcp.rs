@@ -24,26 +24,28 @@ use serde_json::Value;
 use crate::account::{self, Account};
 use crate::acct::AccountId;
 use crate::bills::{self, BillPeriod};
+use crate::cli::{Cli, BIN};
 use crate::client::Wipp;
-use crate::config;
+use crate::config::Config;
 use crate::error::AppError;
 use crate::formatter;
 use crate::model::Payment;
 use crate::util;
-
-/// The default account's environment variable, which a Claude Desktop
-/// extension's settings fill in.
-const ACCOUNT_ENV: &str = "LRFL_ACCOUNT";
+use pk_cli_config::profile::Pinned;
 
 /// How far back payments go when a call names no `since`, as `lrfl history`.
 const PAYMENT_YEARS: u32 = 3;
 
 /// The tools `lrfl mcp` serves. Nothing here reads a file: listing the tools
 /// touches none, and a server left running sees the default the user sets next.
-pub fn tools(wipp_id: String) -> Result<UtilityTools<LoxSource<LivePortal>>, AppError> {
+/// `--profile` (the extension passes it empty when its field is) names whose default
+/// account a call that names none reads.
+pub fn tools(cli: &Cli) -> Result<UtilityTools<LoxSource<LivePortal>>, AppError> {
+    let given = cli.profile.profile.clone().filter(|p| !p.trim().is_empty());
     Ok(with_source(LoxSource {
         portal: LivePortal {
-            api: Wipp::new(wipp_id)?,
+            api: Wipp::new(cli.wipp_id.clone())?,
+            profile: given.map(|g| Pinned::at_start(Some(&g), || Ok(Config::load()?.profiles))),
         },
     }))
 }
@@ -65,7 +67,7 @@ fn with_source<P: Portal>(source: LoxSource<P>) -> UtilityTools<LoxSource<P>> {
     .instructions(
         "Loxahatchee River District access here is read-only: no tool can make a payment or \
          change anything. An account is read by its number, NNNNNNN-N, which a call names unless \
-         a default is set. Bills are the current period and up to three before it, which is all \
+         the server was started for an lrfl profile that has one. Bills are the current period and up to three before it, which is all \
          the district reports here. Usage exists only for metered services, in the district's \
          own meter units, so an unmetered account has none.",
     );
@@ -75,8 +77,9 @@ fn with_source<P: Portal>(source: LoxSource<P>) -> UtilityTools<LoxSource<P>> {
 /// The district reads the tools need. The JSON is the district's own, as the
 /// models parse it.
 pub trait Portal {
-    /// `$LRFL_ACCOUNT`, or the default `lrfl config set-account` saved.
-    fn default_account(&self) -> Option<String>;
+    /// The account of `--profile`. Without one there is no default: a request names its
+    /// account, so no setting nobody sees chooses one.
+    fn default_account(&self) -> Result<Option<String>, AppError>;
     fn utility_account(&self, id: &AccountId) -> Result<Value, AppError>;
     fn payment_history(&self, id: &AccountId, after: &str) -> Result<Value, AppError>;
 }
@@ -84,14 +87,18 @@ pub trait Portal {
 /// `Portal` over the district's API.
 pub struct LivePortal {
     api: Wipp,
+    /// `--profile`, also after a rename.
+    profile: Option<Pinned>,
 }
 
 impl Portal for LivePortal {
-    fn default_account(&self) -> Option<String> {
-        std::env::var(ACCOUNT_ENV)
-            .ok()
-            .filter(|a| !a.trim().is_empty())
-            .or_else(config::load_default_account)
+    fn default_account(&self) -> Result<Option<String>, AppError> {
+        let Some(pinned) = &self.profile else {
+            return Ok(None);
+        };
+        let cfg = Config::load()?;
+        let profile = pinned.now(&cfg.profiles, BIN)?;
+        cfg.account(&profile)
     }
 
     fn utility_account(&self, id: &AccountId) -> Result<Value, AppError> {
@@ -117,7 +124,11 @@ pub struct LoxSource<P> {
 impl<P: Portal> LoxSource<P> {
     /// The named account, else the default.
     fn account(&self, named: Option<&str>) -> Result<AccountId, AppError> {
-        let default = self.portal.default_account();
+        // A named account needs nothing stored.
+        let default = match named {
+            Some(_) => None,
+            None => self.portal.default_account()?,
+        };
         match named.or(default.as_deref()) {
             Some(raw) => AccountId::parse(raw),
             None => Err(AppError::Usage(

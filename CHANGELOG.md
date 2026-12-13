@@ -1,5 +1,52 @@
 # Changelog
 
+## v0.9.0 — 2026-12-13
+
+**Breaking**
+
+- **A login is a profile, and every command that uses a login or a saved account needs
+  `--profile <NAME>`**: `auth login|logout|status|whoami|retry|key`, `accounts`,
+  `config set-account|clear`, and any read that names no account. There is no default,
+  also with one profile. A read that names its account (`lrfl balance 1234567-0`) needs
+  none and reads no keychain item.
+- **Run `lrfl profiles adopt <NAME>` once**, then `lrfl --profile <NAME> auth key` at the
+  screen. See "Upgrading" in the README, the way back included.
+- `$LRFL_EMAIL`, `$LRFL_PASSWORD` and `$LRFL_ACCOUNT` are no longer read, by the
+  commands or by `lrfl mcp`; `--email` is a flag of `auth login` alone.
+- **The Claude Desktop extension has an lrfl profile field instead of an account
+  field.** Filled, that profile's account is the default; empty, every request names
+  its account. Before installing it, give a profile the extension's account (README,
+  "Upgrading the extension"); the old extension keeps working until then.
+- `auth logout` removes the profile's password; `--forget` also removes the `mcp --http`
+  token, and no longer the default account.
+- `config show --json` keeps `default_account` and `path`. With `--profile` it adds
+  `profile` and `email`; without it, `default_account` is null and `profiles` lists the
+  profile names, no logins. Its text form is lines again, not JSON.
+- `auth login --json` keeps `store`: `keychain` for the adopted profile, `vault` for any
+  other. It adds `profile`. `auth logout --json` adds `profile`.
+- `--email` on any command but `auth login` is refused with the way on, and
+  `$LRFL_EMAIL`, `$LRFL_PASSWORD` and `$LRFL_ACCOUNT`, when set, are named once on stderr
+  as no longer read.
+- `profiles adopt` takes over the account saved before profiles once; the plain file is
+  not read after that, so `config clear` clears for good, and says when that file still
+  names one.
+
+**The stored password**
+
+- **A password the portal refused, a locked login, or an expired or temporary password
+  is not sent again** by any command until a person acts: `auth login` with another
+  password, or `auth retry`. Up to now every command sent it again. `auth status` has
+  `password_block`.
+- A 500 at the sign-in, which the portal sometimes gives for wrong credentials, gets one
+  more try after about 15 minutes, then none until `auth retry` (README).
+- `auth login` stores a new password with the try it gets.
+
+**New**
+
+- Several logins side by side: `lrfl profiles add|list|rename|remove|adopt|leftovers`.
+- `auth retry`, `auth key`, `auth reset`.
+- cli-common v0.57.0, up from v0.29.0.
+
 ## v0.8.4 — 2026-11-04
 
 - `auth logout --forget` speaks to a server on `$LRFL_MCP_TOKEN` too, which never had a keychain item to remove.
