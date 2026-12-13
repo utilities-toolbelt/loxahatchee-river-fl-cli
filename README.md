@@ -258,7 +258,7 @@ lrfl --profile home config set-account 1234567-0   # the account the extension h
 ```
 
 Then install the new `.mcpb` and put `home` in its "lrfl profile" field (Settings >
-Extensions > Loxahatchee > Configure). Or leave the field empty and name the account in
+Extensions > Loxahatchee River District (lrfl) > Configure). Or leave the field empty and name the account in
 each request.
 
 Any other MCP client that launches a local server can run `lrfl mcp`.
