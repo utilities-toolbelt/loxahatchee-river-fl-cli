@@ -327,7 +327,8 @@ pub enum ConfigAction {
     },
     /// Forget the account of `--profile`.
     Clear,
-    /// Show the config: with `--profile` that profile's login and account, without it
-    /// the whole file, every profile included.
+    /// Show the config: `default_account` and where it is stored; with `--profile` that
+    /// profile's name, login and account, without it the profiles' names alone (no
+    /// logins).
     Show,
 }

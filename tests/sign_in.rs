@@ -473,6 +473,14 @@ fn the_earlier_account_is_taken_once_and_clears_for_good() {
         serde_json::from_slice::<Value>(&out.success().get_output().stdout).unwrap()
     };
     assert_eq!(shown(&home)["default_account"], "1234567-8");
+    // The adopt and the account are one write of config.json: both are in it.
+    let cfg = std::fs::read_to_string(home.path("loxahatchee-cli/config.json")).unwrap();
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    let found = cfg.to_string();
+    assert!(
+        found.contains("\"seeded\":true") && found.contains("1234567-8"),
+        "{cfg}"
+    );
     let said = text(
         &home
             .lrfl(&["--profile", "home", "config", "clear"])

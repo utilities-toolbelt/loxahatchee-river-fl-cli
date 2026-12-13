@@ -77,27 +77,26 @@ impl Config {
     }
 }
 
-/// Give the adopted profile the account of the release before profiles, once: run after
-/// every change of the profiles, it does nothing after the first time.
-pub fn seed() -> Result<(), AppError> {
-    store().update(|cfg: &mut Config| {
-        let names: Vec<_> = cfg.profiles.names().cloned().collect();
-        for name in names {
-            if cfg.profiles.legacy_credential(&name).is_none() {
-                continue;
-            }
-            let mut settings: Settings = cfg.profiles.settings(&name)?;
-            if settings.seeded {
-                continue;
-            }
-            settings.seeded = true;
-            if settings.account.is_none() {
-                settings.account = legacy::account();
-            }
-            cfg.profiles.set_settings(&name, &settings)?;
+/// Give the adopted profile the account of the release before profiles, once. Run in
+/// the same locked write as every change of the profiles, so `config.json` holds the
+/// adopt and the account together or neither; after the first time it does nothing.
+pub fn seed_in(profiles: &mut Profiles) -> Result<(), AppError> {
+    let names: Vec<_> = profiles.names().cloned().collect();
+    for name in names {
+        if profiles.legacy_credential(&name).is_none() {
+            continue;
         }
-        Ok(())
-    })
+        let mut settings: Settings = profiles.settings(&name)?;
+        if settings.seeded {
+            continue;
+        }
+        settings.seeded = true;
+        if settings.account.is_none() {
+            settings.account = legacy::account();
+        }
+        profiles.set_settings(&name, &settings)?;
+    }
+    Ok(())
 }
 
 /// The plain files of the releases before profiles. Read only.
