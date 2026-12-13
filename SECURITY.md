@@ -12,20 +12,31 @@ We aim to acknowledge within a few days and coordinate a fix/disclosure with you
 
 ## Notes for this tool
 
-Guest reads are anonymous and store nothing. If you `lrfl login`, the tool holds
-one secret: your portal **password**, stored in the **OS keychain** (macOS
-Keychain / Windows Credential Manager / Linux Secret Service). The district's
-SunGard/FIS login is cookie-based and hands the client no long-lived token to
-keep instead, so the password is the durable credential; it is never written to
-disk in plaintext. A fresh, short-lived session token is minted per command and
-kept only in memory. Non-secret state (default account number, login email) lives
-in plain `~/.config` files.
+Guest reads are anonymous and store nothing; a read that names its account reads no
+keychain item and no setting. If you `lrfl --profile <NAME> auth login`, the tool holds
+one secret per profile: its portal **password**. The profile that adopted the login of
+a release before 0.9.0 keeps it in the **OS keychain** item it was in
+(`com.piekstra.loxahatchee-river-fl`, named by the login); every other profile keeps it
+in an owner-only vault file under `~/.config/lrfl/vault/`, encrypted under a key in the
+keychain (`piekstra.lrfl` / `vault-key`). The district's SunGard/FIS login is
+cookie-based and hands the client no long-lived token to keep instead, so the password
+is the durable credential; it is never written to disk in plaintext. A fresh,
+short-lived session token is minted per command and kept only in memory. Non-secret
+state (each profile's account number and login email) lives in
+`~/.config/loxahatchee-cli/config.json`, beside the two plain files of the releases
+before profiles, which stay as they were.
+
+**A refused password is not sent again.** What came of each try is kept beside the
+password. A password the portal refused, a locked login, or an expired or temporary
+password stops every later command until a person stores another password or confirms
+one more try (`auth retry`). A 500 at the sign-in, which the portal sometimes gives for
+wrong credentials, gets one more try after about 15 minutes and then stops too.
 
 The main concerns are therefore:
 
 - **Credential handling.** Secrets are wrapped in a type that refuses to print
   itself (`Debug`/`Display` redacted) and is zeroized on drop; nothing secret is
-  logged or written to disk. `$LRFL_PASSWORD`, for CI, is read before the keychain.
+  logged or written to disk. No environment variable supplies a password.
 - **No secrets or PII in the repo.** Owner name/address is redacted by default;
   tests and fixtures use synthetic data; CI runs `gitleaks`.
 - **Dependency advisories** (`cargo audit` / `cargo deny`).
@@ -44,8 +55,8 @@ the server signs in nowhere, reads no password and holds none, whether or not yo
 run `lrfl auth login`. A call may name any account number, as `lrfl balance <ACCOUNT>`
 may, because the district answers that lookup without a sign-in.
 
-The Claude Desktop extension (`.mcpb`) takes the account number and nothing else, and
-reads no keychain item.
+The Claude Desktop extension (`.mcpb`) takes an lrfl profile or an account number,
+and reads no keychain item: a profile gives only its account.
 
 `lrfl mcp --http --port <PORT>` serves the same tools over HTTP for the user's own
 Cloudflare Worker, which reaches it through the user's own Cloudflare Tunnel

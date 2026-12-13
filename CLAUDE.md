@@ -22,8 +22,8 @@ dispatches into `src/commands/`.
 
 ```sh
 cargo build --release
-cargo test
-cargo clippy --all-targets -- -D warnings
+make test     # cargo test --all --features test-keys
+make lint
 cargo fmt --all
 
 ./target/release/lrfl balance 1234567-0
@@ -48,12 +48,19 @@ cargo fmt --all
   lines) into a `Bill` (owner, mailing address, AutoPay). Tested. Uses
   `pdf-extract` to read the PDF; the bill carries owner data the JSON API redacts.
 - `src/model.rs` — `District`, `Payment`, `AccountStatus`, `AccountMatch` models. Tested.
-- `src/auth/` — `secrets.rs` (`Secret` redacts/zeroizes + keychain store; tested)
-  and `session.rs` (login/logout; stores the password, mints tokens per call).
+- `src/credentials.rs` — where each profile's password is kept: the adopted profile's in
+  its keychain item from before profiles, with its record in the vault; every other
+  profile's in one vault entry. The order of writes, `auth key`, and the tests' file key
+  store (feature `test-keys`, `LRFL_TEST_KEYS`).
+- `src/signin.rs` — one profile's login, and `Signin::send`, the one place a password is
+  sent: under the refresh lock, through cli-common's `password_guard`, so a refused one
+  is not sent again until a person acts.
+- `src/profiles.rs` — what `lrfl profiles` needs to know of this CLI.
 - `src/formatter.rs` — human vs `--json` rendering (shows what the API returns).
 - `src/util.rs` — date math, prompts, browser opener, JWT-claims decode. Tested.
 - `src/version.rs` — `VERSION` + `build_info`. Tested.
-- `src/config.rs` — saved default-account + login-email files (not secrets).
+- `src/config.rs` — the profiles and their login email and account (`config.json`), and
+  the two plain files of the releases before profiles, read for the adopted profile.
 - `src/update.rs` — `self-update` via GitHub releases (`self_update` crate).
 - `src/mcp.rs` — `lrfl mcp`: `pk_cli_utility::mcp`'s shared tools over a `Portal` seam
   (`LivePortal` on the WIPP API, fixtures in `src/mcp/tests.rs`). It uses only the
@@ -103,10 +110,10 @@ cargo fmt --all
   hops on one cookie session: `POST /proxy/fis/rest/1.0/sessions {loginName,
   password}` (api-type: auth) → session cookies, then `GET
   /proxy/fis/rest/1.0/idptoken/openid-connect?client_id=Enroll.User` → an
-  `id_token` JWT used as the bearer. Wrong passwords come back `400` on hop 1. The login client and the general client share one
+  `id_token` JWT used as the bearer. Wrong passwords come back `400` on hop 1, and sometimes `500`; `client::judged` maps each answer to what `password_guard` keeps, and only `Signin::send` calls the login. The login client and the general client share one
   cookie jar (`cookie_provider`), and the login client uses `same_host_redirects`, so
   the password is never re-sent to another host. The password is the persisted credential
-  (keychain) — FIS exposes no refresh token. Cognito-only endpoints
+  (keychain or vault, per profile) — FIS exposes no refresh token. Cognito-only endpoints
   (`/accounts/cognitoUsers`, `/payments/schedules`, `/wallet/Accounts`) 403/500
   for FIS users and are intentionally not shipped; `/accounts/billingAccounts`
   works and powers `accounts`.
@@ -115,7 +122,7 @@ cargo fmt --all
 
 This CLI conforms to **piekstra-cli/1** — the shared surface spec in
 [piekstra/cli-common](https://github.com/piekstra/cli-common) (`DESIGN.md`),
-pinned at **v0.29.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
+pinned at **v0.57.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
 global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 `cli-info/v1`), and frozen exit codes 0–6.
 

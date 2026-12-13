@@ -21,6 +21,10 @@ use std::time::Duration;
 use pk_cli_core::transport::{require_secure_url, same_host_redirects, secure_redirects};
 use serde_json::Value;
 
+use pk_cli_auth::password_guard::{Unsigned, Why};
+use pk_cli_core::Reason;
+use pk_cli_secrets::Secret;
+
 use crate::acct::AccountId;
 use crate::error::AppError;
 
@@ -63,6 +67,25 @@ pub struct Wipp {
     /// the cookie jar, so the session it establishes reaches the other requests.
     login_client: reqwest::blocking::Client,
     wipp_id: String,
+    /// [`BASE`], or a test's portal.
+    base: String,
+    /// [`FIS_PROXY`], or a test's portal.
+    fis: String,
+}
+
+/// The test's portal on this machine, under `$LRFL_TEST_PORTAL`, in a build with the
+/// feature `test-keys` alone, which no release has.
+#[cfg(feature = "test-keys")]
+fn test_portal() -> Option<String> {
+    std::env::var("LRFL_TEST_PORTAL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim_end_matches('/').to_string())
+}
+
+#[cfg(not(feature = "test-keys"))]
+fn test_portal() -> Option<String> {
+    None
 }
 
 impl Wipp {
@@ -82,6 +105,8 @@ impl Wipp {
             client: client(secure_redirects())?,
             login_client: client(same_host_redirects())?,
             wipp_id,
+            base: test_portal().map_or_else(|| BASE.to_string(), |p| format!("{p}/wipp-core/v1")),
+            fis: test_portal().map_or_else(|| FIS_PROXY.to_string(), |p| format!("{p}/fis")),
         })
     }
 
@@ -92,7 +117,7 @@ impl Wipp {
     /// `GET {BASE}{path}` with the tenant header. `path` must be pre-encoded and
     /// begin with `/`. Returns `(status, parsed-json-or-null)`.
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<(u16, Value), AppError> {
-        let url = format!("{BASE}{path}");
+        let url = format!("{}{path}", self.base);
         let resp = self
             .client
             .get(&url)
@@ -106,7 +131,7 @@ impl Wipp {
     /// `GET {BASE}{path}` with the tenant header and a bearer token, for
     /// authenticated (logged-in) endpoints.
     fn get_authed(&self, path: &str, bearer: &str) -> Result<(u16, Value), AppError> {
-        let url = format!("{BASE}{path}");
+        let url = format!("{}{path}", self.base);
         let resp = self
             .client
             .get(&url)
@@ -342,9 +367,11 @@ impl Wipp {
     // client is built with a cookie store so hop 2 sees hop 1's session.
 
     /// Log in via the FIS session flow and return the resulting `id_token` (a
-    /// short-lived JWT used as the bearer for authenticated calls).
-    pub fn fis_login(&self, login_name: &str, password: &str) -> Result<String, AppError> {
-        self.fis_login_at(FIS_PROXY, login_name, password)
+    /// short-lived JWT used as the bearer for authenticated calls). One request with the
+    /// password; what an [`Unsigned`] says of it is kept by `send_password`, which alone
+    /// calls this ([`crate::signin::Signin`]).
+    pub fn fis_login(&self, login_name: &str, password: &Secret) -> Result<String, Unsigned> {
+        self.fis_login_at(&self.fis, login_name, password.expose())
     }
 
     fn fis_login_at(
@@ -352,26 +379,34 @@ impl Wipp {
         proxy: &str,
         login_name: &str,
         password: &str,
-    ) -> Result<String, AppError> {
-        // Hop 1: establish the session (Set-Cookie captured by the cookie store).
+    ) -> Result<String, Unsigned> {
+        // Hop 1: establish the session (Set-Cookie captured by the cookie store). The one
+        // request with the password.
         let body = serde_json::json!({ "loginName": login_name, "password": password });
-        let (s1, b1) = parse_response(
-            self.login_client
-                .post(format!("{proxy}/rest/1.0/sessions"))
-                .header("X-Wipp-Id", &self.wipp_id)
-                .header("api-type", "auth")
-                .header("Accept", "application/json, text/plain, */*")
-                .json(&body)
-                .send()?,
-        )?;
+        let sent = self
+            .login_client
+            .post(format!("{proxy}/rest/1.0/sessions"))
+            .header("X-Wipp-Id", &self.wipp_id)
+            .header("api-type", "auth")
+            .header("Accept", "application/json, text/plain, */*")
+            .json(&body)
+            .send();
+        let resp = match sent {
+            Ok(resp) => resp,
+            // Nothing reached the portal.
+            Err(e) if e.is_connect() || e.is_builder() => return Err(Unsigned::untried(e.into())),
+            Err(e) => {
+                let e = AppError::from(e).because(Reason::PasswordOutcomeUnknown);
+                return Err(Unsigned::because(Why::OutcomeUnknown, e));
+            }
+        };
+        let (s1, b1) = parse_response(resp).map_err(Unsigned::untried)?;
         if s1 != 200 {
-            return Err(AppError::Auth(format!(
-                "login failed: {}",
-                fis_error(s1, &b1)
-            )));
+            return Err(judged(s1, &b1));
         }
 
-        // Hop 2: exchange the session for an OpenID id_token.
+        // Hop 2: exchange the session for an OpenID id_token. The password was taken, so
+        // what fails here says nothing of it.
         let (s2, b2) = parse_response(
             self.login_client
                 .get(format!(
@@ -380,19 +415,25 @@ impl Wipp {
                 .header("X-Wipp-Id", &self.wipp_id)
                 .header("api-type", "auth")
                 .header("Accept", "application/json, text/plain, */*")
-                .send()?,
-        )?;
+                .send()
+                .map_err(|e| Unsigned::untried(e.into()))?,
+        )
+        .map_err(Unsigned::untried)?;
         if s2 != 200 {
-            return Err(AppError::Auth(format!(
-                "login token exchange failed: {}",
+            return Err(Unsigned::untried(AppError::Upstream(format!(
+                "the portal took the password, but its token exchange failed: {}",
                 fis_error(s2, &b2)
-            )));
+            ))));
         }
         b2.get("id_token")
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty())
             .map(str::to_string)
-            .ok_or_else(|| AppError::Auth("login succeeded but no id_token was returned".into()))
+            .ok_or_else(|| {
+                Unsigned::untried(AppError::Upstream(
+                    "the portal took the password, but returned no id_token".into(),
+                ))
+            })
     }
 
     /// Utility accounts linked to the logged-in user.
@@ -408,7 +449,7 @@ impl Wipp {
         match status {
             200 => Ok(body),
             401 | 403 => Err(AppError::Auth(format!(
-                "session expired or unauthorized for {ctx} — run `lrfl login` again"
+                "session expired or unauthorized for {ctx} — run the command again"
             ))),
             404 => Err(AppError::NotFound(
                 body_message(&body).unwrap_or_else(|| ctx.to_string()),
@@ -424,6 +465,29 @@ impl Wipp {
 /// Turn a failed FIS login response into a friendly message. FIS surfaces some
 /// states as `CCnnnn` error codes; a 401/500 on hop 1 is almost always a wrong
 /// login name or password.
+/// What hop 1's refusal says of the password. A 400 or 401 is the portal's answer to
+/// wrong credentials, and a text with "lock" a locked login. An expired or temporary
+/// password needs a person at the portal. A 500 is sometimes the portal's answer to wrong
+/// credentials too, so it is not judged either way: one more try after the pause, then
+/// none until a person acts. Any other status says nothing of the password.
+fn judged(status: u16, body: &Value) -> Unsigned {
+    let said = fis_error(status, body);
+    let code = body.get("errorCode").and_then(Value::as_str).unwrap_or("");
+    let text = body_message(body).unwrap_or_default().to_ascii_lowercase();
+    let why = match (status, code) {
+        (_, "CC0206" | "CC0219") => Why::NeedsPerson,
+        (400 | 401 | 403, _) if text.contains("lock") => Why::Locked,
+        (400 | 401, _) => Why::Refused,
+        (500, _) => Why::OutcomeUnknown,
+        _ => return Unsigned::untried(AppError::Upstream(format!("login failed: {said}"))),
+    };
+    let e = match why {
+        Why::OutcomeUnknown => AppError::Upstream(format!("login failed: {said}")),
+        _ => AppError::Auth(format!("login failed: {said}")),
+    };
+    Unsigned::because(why, e.because(why.reason()))
+}
+
 fn fis_error(status: u16, body: &Value) -> String {
     let code = body.get("errorCode").and_then(Value::as_str).unwrap_or("");
     match code {
@@ -562,7 +626,8 @@ mod tests {
         let err = Wipp::new("LOXA".into())
             .unwrap()
             .fis_login_at(&base, "user", "dummy-password")
-            .unwrap_err();
+            .unwrap_err()
+            .error;
         assert!(err.to_string().contains("another host"), "{err}");
         assert!(reached.lock().unwrap().is_empty());
     }

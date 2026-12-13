@@ -3,10 +3,21 @@
 
 use clap::Parser;
 
-use loxahatchee_river_fl::cli::{Cli, Command};
+use loxahatchee_river_fl::cli::{AuthCmd, Cli, Command, BIN};
 use loxahatchee_river_fl::commands::{self, Ctx};
+use loxahatchee_river_fl::config::Config;
 use loxahatchee_river_fl::error::AppError;
-use loxahatchee_river_fl::mcp;
+use loxahatchee_river_fl::{credentials, mcp, profiles};
+
+/// The family's flags, for the shared commands.
+fn common(cli: &Cli) -> pk_cli_core::CommonArgs {
+    pk_cli_core::CommonArgs {
+        json: cli.json,
+        quiet: cli.quiet,
+        verbose: cli.verbose,
+        no_color: cli.no_color,
+    }
+}
 
 fn run(cli: Cli) -> Result<(), AppError> {
     // `completions` only needs the clap command definition, not a client/session.
@@ -16,7 +27,11 @@ fn run(cli: Cli) -> Result<(), AppError> {
 
     // The server builds its own client, and reads nothing to list its tools.
     if let Command::Mcp(args) = &cli.command {
-        return pk_cli_mcp::run(args, mcp::tools(cli.wipp_id.clone())?);
+        return pk_cli_mcp::run(args, mcp::tools(&cli)?);
+    }
+    // A static document: it never reads the config.
+    if let Command::Info = &cli.command {
+        return commands::auth::info(&Ctx::new(&cli)?);
     }
 
     let ctx = Ctx::new(&cli)?;
@@ -49,11 +64,31 @@ fn run(cli: Cli) -> Result<(), AppError> {
         } => commands::search::run(&ctx, query, *limit, *balances, *full),
         Command::District => commands::district::run(&ctx),
         Command::Config { action } => commands::config::run(&ctx, action),
+        Command::Auth(AuthCmd::Reset(args)) => {
+            let store = credentials::Store::open()?;
+            let profiles = || Ok(Config::load()?.profiles);
+            let items = || store.delete_items(&Config::load()?.profiles);
+            pk_cli_auth::reset::Reset::new(BIN, "the district portal", &store.vault, &store.lock)
+                .profiles(&profiles)
+                .also(
+                    "the keychain items of the passwords from before profiles: store each again \
+                     with `lrfl auth login --profile <NAME>`",
+                    &items,
+                )
+                .run(args, &common(&cli))
+        }
         Command::Auth(cmd) => commands::auth::run(&ctx, cmd),
-        Command::Login => commands::auth::login(&ctx),
+        Command::Profiles(cmd) => pk_cli_config::profile::command::run(
+            cmd,
+            &profiles::Host {
+                store: &credentials::Store::open()?,
+            },
+            &common(&cli),
+        ),
+        Command::Login(args) => commands::auth::login(&ctx, args),
         Command::Logout => commands::auth::logout(&ctx, false),
         Command::Whoami => commands::auth::whoami(&ctx),
-        Command::Info => commands::auth::info(&ctx),
+        Command::Info => unreachable!("served before the context"),
         Command::Accounts { balances } => commands::accounts::run(&ctx, *balances),
         Command::SelfUpdate(args) => commands::self_update::run(&ctx, args),
         Command::Completions { .. } | Command::Mcp(_) => unreachable!("handled above"),

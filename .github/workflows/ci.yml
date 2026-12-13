@@ -29,11 +29,16 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: make lint
       - name: test
-        run: cargo test --all
+        run: make test
       - name: build
         run: cargo build --release
+      - name: no test hooks in the release build
+        run: |
+          for v in LRFL_TEST_KEYS LRFL_TEST_PORTAL; do
+            if grep -aq "$v" target/release/lrfl; then echo "::error::the release build holds $v"; exit 1; fi
+          done
 
   security:
     name: audit / deny / secrets

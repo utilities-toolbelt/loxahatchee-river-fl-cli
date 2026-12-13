@@ -620,8 +620,8 @@ pub fn print_whoami(login: Option<&str>, claims: Option<&Value>, json: bool) {
     }
     let Some(claims) = claims else {
         match login {
-            Some(l) => println!("not logged in ({l} has no stored session)"),
-            None => println!("not logged in — run `lrfl login`"),
+            Some(l) => println!("not logged in ({l} has no stored password)"),
+            None => println!("not logged in — run `lrfl auth login --profile <NAME>`"),
         }
         return;
     };

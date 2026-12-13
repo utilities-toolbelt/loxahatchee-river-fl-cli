@@ -1,87 +1,104 @@
-//! A tiny bit of on-disk state: the default account number, so day-to-day
-//! commands can be run as `lrfl balance` with no argument.
+//! What lrfl keeps on disk that is not a secret: the profiles, and for each the portal
+//! login (email) and the default account number. The password is never here (see
+//! [`crate::credentials`]).
 //!
-//! An account number is **not** a credential — this tool stores no secrets — so
-//! it lives in a plain file under `$XDG_CONFIG_HOME` (or `~/.config`). Nothing
-//! here ever touches the keychain.
+//! The profiles are in `${XDG_CONFIG_HOME:-~/.config}/loxahatchee-cli/config.json`
+//! (`pk-cli-config`). Beside it are the two plain files of the releases before
+//! profiles, `account` and `session-email`. They are read for the profile that adopted
+//! that sign-in, and never written, so that a release before profiles still finds them.
 
 use std::path::PathBuf;
 
-/// Base config directory (`$XDG_CONFIG_HOME` or `~/.config`) for this tool.
-fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("loxahatchee-cli"))
+use pk_cli_config::profile::{Profiles, StoredProfile};
+use pk_cli_config::ConfigStore;
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+
+/// The config folder, the same one the releases before profiles used.
+pub const APP_DIR: &str = "loxahatchee-cli";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Config {
+    /// The profiles, one for each portal login.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub profiles: Profiles,
 }
 
-/// Location of the remembered default-account file.
-fn default_account_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("account"))
+/// What the config keeps for one profile.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Settings {
+    /// The portal login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The account a command reads when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
-/// Location of the remembered login-email file (an email is not a secret; the
-/// password it pairs with lives in the OS keychain).
-fn session_email_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("session-email"))
+pub fn store() -> ConfigStore {
+    ConfigStore::new(APP_DIR)
 }
 
-/// The remembered default account, if one was saved.
-pub fn load_default_account() -> Option<String> {
-    let s = std::fs::read_to_string(default_account_path()?).ok()?;
-    let s = s.trim().to_string();
-    (!s.is_empty()).then_some(s)
-}
-
-/// Remember `account` as the default. Best-effort; failures are non-fatal.
-pub fn save_default_account(account: &str) -> std::io::Result<()> {
-    let path =
-        default_account_path().ok_or_else(|| std::io::Error::other("no config directory"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+impl Config {
+    pub fn load() -> Result<Config, AppError> {
+        store().load()
     }
-    std::fs::write(&path, account)
-}
 
-/// Forget the default account. Returns `true` if a file was removed.
-pub fn clear_default_account() -> std::io::Result<bool> {
-    match default_account_path() {
-        Some(p) => match std::fs::remove_file(p) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        },
-        None => Ok(false),
+    /// The resolved config file path.
+    pub fn path() -> Result<PathBuf, AppError> {
+        store().path()
+    }
+
+    pub fn settings(&self, profile: &StoredProfile) -> Result<Settings, AppError> {
+        self.profiles.settings(profile.name())
+    }
+
+    /// The login `profile` signs in with: for the adopted profile the one its password
+    /// is kept under, else its own.
+    pub fn email(&self, profile: &StoredProfile) -> Result<Option<String>, AppError> {
+        if let Some(email) = profile.legacy_credential() {
+            return Ok(Some(email.to_string()));
+        }
+        Ok(self.settings(profile)?.email)
+    }
+
+    /// `profile`'s default account: its own, or for the adopted one the one saved before
+    /// profiles.
+    pub fn account(&self, profile: &StoredProfile) -> Result<Option<String>, AppError> {
+        let own = self.settings(profile)?.account;
+        let earlier = || profile.legacy_credential().and_then(|_| legacy::account());
+        Ok(own.or_else(earlier).filter(|a| !a.trim().is_empty()))
     }
 }
 
-/// Human-readable path to the config file, for `config` output.
-pub fn config_path_display() -> String {
-    default_account_path()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(unavailable)".into())
-}
+/// The plain files of the releases before profiles. Read only.
+pub mod legacy {
+    use std::path::PathBuf;
 
-/// The remembered login email, if `lrfl login` saved one.
-pub fn load_session_email() -> Option<String> {
-    let s = std::fs::read_to_string(session_email_path()?).ok()?;
-    let s = s.trim().to_string();
-    (!s.is_empty()).then_some(s)
-}
-
-/// Remember `email` as the logged-in account. Best-effort.
-pub fn save_session_email(email: &str) -> std::io::Result<()> {
-    let path = session_email_path().ok_or_else(|| std::io::Error::other("no config directory"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    /// `${XDG_CONFIG_HOME:-~/.config}/loxahatchee-cli`.
+    fn dir() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join(super::APP_DIR))
     }
-    std::fs::write(&path, email)
-}
 
-/// Forget the saved login email. Returns `true` if a file was removed.
-pub fn clear_session_email() -> bool {
-    match session_email_path() {
-        Some(p) if p.exists() => std::fs::remove_file(p).is_ok(),
-        _ => false,
+    fn read(name: &str) -> Option<String> {
+        let s = std::fs::read_to_string(dir()?.join(name)).ok()?;
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// The default account `lrfl config set-account` saved before profiles.
+    pub fn account() -> Option<String> {
+        read("account")
+    }
+
+    /// The login `lrfl login` saved before profiles; its password is in the keychain
+    /// item of that name.
+    pub fn email() -> Option<String> {
+        read("session-email")
     }
 }

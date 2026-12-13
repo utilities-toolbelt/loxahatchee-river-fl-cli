@@ -72,7 +72,11 @@ fn every_platform_passes_the_account_as_the_variable_the_binary_reads() {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--profile", "${user_config.profile}"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()
@@ -87,7 +91,9 @@ fn every_platform_passes_the_account_as_the_variable_the_binary_reads() {
         );
     }
     let settings = m["user_config"].as_object().unwrap();
-    assert_eq!(settings.keys().collect::<Vec<_>>(), ["account"]);
-    assert_eq!(settings["account"]["required"], true);
+    assert_eq!(settings.keys().collect::<Vec<_>>(), ["profile", "account"]);
+    // Empty, the extension reads the account below; filled, that profile's.
+    assert_eq!(settings["profile"]["default"], "");
+    assert_eq!(settings["account"]["required"], false);
     assert!(settings["account"].get("sensitive").is_none());
 }

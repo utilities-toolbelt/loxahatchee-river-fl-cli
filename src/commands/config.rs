@@ -1,18 +1,30 @@
-//! `config` — manage the saved default account number (not a secret).
+//! `config` — the account a profile reads when a command names none (not a secret).
 
 use crate::acct::AccountId;
 use crate::cli::ConfigAction;
 use crate::commands::Ctx;
-use crate::config;
+use crate::config::{self, Config, Settings};
 use crate::error::AppError;
+
+/// Set or clear the account of `--profile`, in one locked write.
+fn set_account(ctx: &Ctx, account: Option<String>) -> Result<bool, AppError> {
+    let (_, profile) = ctx.profile()?;
+    let mut had = false;
+    config::store().update(|cfg: &mut Config| {
+        let mut settings: Settings = cfg.profiles.settings(profile.name())?;
+        had = settings.account.is_some();
+        settings.account = account.clone();
+        cfg.profiles.set_settings(profile.name(), &settings)
+    })?;
+    Ok(had)
+}
 
 pub fn run(ctx: &Ctx, action: &ConfigAction) -> Result<(), AppError> {
     match action {
         ConfigAction::SetAccount { account } => {
             // Validate before saving so we never persist garbage.
             let id = AccountId::parse(account)?;
-            config::save_default_account(&id.dashed())
-                .map_err(|e| AppError::Other(format!("saving default account: {e}")))?;
+            set_account(ctx, Some(id.dashed()))?;
             if ctx.json {
                 println!(
                     "{}",
@@ -23,9 +35,7 @@ pub fn run(ctx: &Ctx, action: &ConfigAction) -> Result<(), AppError> {
             }
         }
         ConfigAction::Clear => {
-            let removed = config::clear_default_account().map_err(|e| {
-                crate::error::AppError::Other(format!("removing the default account: {e}"))
-            })?;
+            let removed = set_account(ctx, None)?;
             if ctx.json {
                 println!("{}", serde_json::json!({ "cleared": removed }));
             } else if !ctx.quiet {
@@ -40,21 +50,33 @@ pub fn run(ctx: &Ctx, action: &ConfigAction) -> Result<(), AppError> {
             }
         }
         ConfigAction::Show => {
-            let current = config::load_default_account();
-            if ctx.json {
-                println!(
-                    "{}",
+            let path = Config::path()?.display().to_string();
+            let named = ctx
+                .cli
+                .profile
+                .profile
+                .as_deref()
+                .filter(|p| !p.trim().is_empty());
+            let v = match named {
+                Some(_) => {
+                    let (cfg, profile) = ctx.profile()?;
                     serde_json::json!({
-                        "default_account": current,
-                        "path": config::config_path_display(),
+                        "profile": profile.name().as_str(),
+                        "email": cfg.email(&profile)?,
+                        "default_account": cfg.account(&profile)?,
+                        "path": path,
                     })
-                );
-            } else {
-                match current {
-                    Some(a) => println!("default account: {a}"),
-                    None => println!("no default account set"),
                 }
-                println!("stored at: {}", config::config_path_display());
+                None => {
+                    let mut v = serde_json::to_value(Config::load()?).unwrap_or_default();
+                    v["path"] = path.into();
+                    v
+                }
+            };
+            if ctx.json {
+                println!("{v}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             }
         }
     }
