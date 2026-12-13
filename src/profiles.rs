@@ -32,12 +32,14 @@ impl ProfileHost for Host<'_> {
         })
     }
 
+    /// The adopted profile takes the account of the release before profiles, once.
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
         update_in(
             &config::store(),
             |cfg: &mut Config| &mut cfg.profiles,
             change,
-        )
+        )?;
+        config::seed()
     }
 
     /// By name, so it needs no key. The files from before profiles stay: they hold no

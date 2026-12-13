@@ -30,8 +30,7 @@ smoke: SIGN_TARGET = target/release/$(BIN)
 smoke:
 	cargo build --release
 	@$(SIGN)
-	@for v in LRFL_TEST_KEYS LRFL_TEST_PORTAL; do \
-		! grep -aq $$v target/release/$(BIN) || { echo "smoke: a release build holds $$v"; exit 1; }; done
+	@sh scripts/check-release-binary.sh target/release/$(BIN)
 	./target/release/$(BIN) --version
 	./target/release/$(BIN) --help >/dev/null
 	./target/release/$(BIN) mcp --list-tools >/dev/null

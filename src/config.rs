@@ -34,6 +34,10 @@ pub struct Settings {
     /// The account a command reads when it names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// For the adopted profile: the account of the release before profiles was taken
+    /// over, once. The plain file is not read after that, so `config clear` clears.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
 }
 
 pub fn store() -> ConfigStore {
@@ -63,13 +67,37 @@ impl Config {
         Ok(self.settings(profile)?.email)
     }
 
-    /// `profile`'s default account: its own, or for the adopted one the one saved before
-    /// profiles.
+    /// `profile`'s default account. The adopted profile's was taken from the release
+    /// before profiles once, at `profiles adopt` ([`seed`]).
     pub fn account(&self, profile: &StoredProfile) -> Result<Option<String>, AppError> {
-        let own = self.settings(profile)?.account;
-        let earlier = || profile.legacy_credential().and_then(|_| legacy::account());
-        Ok(own.or_else(earlier).filter(|a| !a.trim().is_empty()))
+        Ok(self
+            .settings(profile)?
+            .account
+            .filter(|a| !a.trim().is_empty()))
     }
+}
+
+/// Give the adopted profile the account of the release before profiles, once: run after
+/// every change of the profiles, it does nothing after the first time.
+pub fn seed() -> Result<(), AppError> {
+    store().update(|cfg: &mut Config| {
+        let names: Vec<_> = cfg.profiles.names().cloned().collect();
+        for name in names {
+            if cfg.profiles.legacy_credential(&name).is_none() {
+                continue;
+            }
+            let mut settings: Settings = cfg.profiles.settings(&name)?;
+            if settings.seeded {
+                continue;
+            }
+            settings.seeded = true;
+            if settings.account.is_none() {
+                settings.account = legacy::account();
+            }
+            cfg.profiles.set_settings(&name, &settings)?;
+        }
+        Ok(())
+    })
 }
 
 /// The plain files of the releases before profiles. Read only.

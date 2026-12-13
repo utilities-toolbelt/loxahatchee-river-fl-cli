@@ -21,6 +21,8 @@ enum Answer {
     Ambiguous,
     /// A 503: nothing said of the password.
     Down,
+    /// An expired password (`CC0206`): a person must reset it at the portal.
+    Expired,
 }
 
 struct Portal {
@@ -114,6 +116,10 @@ fn serve(mut stream: TcpStream, answer: Answer, sent: &Mutex<Vec<(String, String
                 status = "503 Service Unavailable";
                 json!({})
             }
+            Answer::Expired => {
+                status = "400 Bad Request";
+                json!({"errorCode": "CC0206"})
+            }
         }
     } else if path.contains("/fis/rest/1.0/idptoken/openid-connect") {
         // header.payload.signature, the payload naming the login.
@@ -185,9 +191,17 @@ impl Home {
     }
 
     fn lrfl_with(&self, args: &[&str], stdin: &str) -> Assert {
-        Command::cargo_bin("lrfl")
-            .unwrap()
-            .env("HOME", self.dir.path())
+        self.lrfl_at(args, stdin, None)
+    }
+
+    /// At `now`, Unix seconds, on the tests' clock.
+    fn lrfl_at(&self, args: &[&str], stdin: &str, now: Option<u64>) -> Assert {
+        let mut cmd = Command::cargo_bin("lrfl").unwrap();
+        cmd.env_remove("LRFL_TEST_NOW");
+        if let Some(now) = now {
+            cmd.env("LRFL_TEST_NOW", now.to_string());
+        }
+        cmd.env("HOME", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path())
             .env("LRFL_TEST_KEYS", "1")
             .env("LRFL_TEST_PORTAL", &self.portal)
@@ -299,6 +313,7 @@ fn a_password_that_did_not_sign_in_is_not_sent_again() {
     for (answer, reason, code, sent) in [
         (Answer::Wrong, "password_refused", 3, 1),
         (Answer::Locked, "account_locked", 3, 1),
+        (Answer::Expired, "password_needs_person", 3, 1),
         // Once more after the pause, which three commands in a row do not reach.
         (Answer::Ambiguous, "password_outcome_unknown", 5, 1),
         // Not judged: the next command tries again.
@@ -414,6 +429,101 @@ fn a_reset_takes_the_adopted_password_with_its_record() {
     assert_eq!(home.read().1, "password_refused");
     home.lrfl(&["auth", "reset", "--force"]).success();
     assert_eq!(home.item("me@example.com"), None);
-    home.read();
+    // No password and no record of one: nothing is held back, nothing is sent.
+    assert_eq!(home.read(), (3, "no_credential".to_string()));
+    let out = home.lrfl(&["--profile", "home", "--json", "auth", "status"]);
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert!(v.get("password_block").is_none(), "{v}");
+    assert_eq!(v["credential_in_keychain"], false, "{v}");
     assert_eq!(portal.sent(), 1);
+}
+
+/// A 500 at the sign-in is not judged: one more try once the pause has passed, then
+/// none until a person acts. Exactly two sends.
+#[test]
+fn an_unknown_outcome_gets_one_more_try_after_the_pause_then_none() {
+    let portal = Portal::start(Answer::Ambiguous);
+    let home = Home::adopted(&portal);
+    let at = |now: u64| {
+        let out = home.lrfl_at(&["--profile", "home", "--json", "accounts"], "", Some(now));
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null);
+        v["error"]["reason"].as_str().unwrap_or("").to_string()
+    };
+    let t = 1_800_000_000;
+    at(t);
+    assert_eq!(portal.sent(), 1);
+    assert_eq!(at(t + 60), "password_outcome_unknown");
+    assert_eq!(portal.sent(), 1, "sent again within the pause");
+    at(t + 16 * 60);
+    assert_eq!(portal.sent(), 2, "not sent once more after the pause");
+    for later in [t + 17 * 60, t + 24 * 3600] {
+        assert_eq!(at(later), "password_outcome_unknown");
+    }
+    assert_eq!(portal.sent(), 2, "sent a third time");
+}
+
+/// The account of the release before profiles is taken over once, at `profiles adopt`;
+/// `config clear` then clears it for good, and says the old file still names one.
+#[test]
+fn the_earlier_account_is_taken_once_and_clears_for_good() {
+    let portal = Portal::start(Answer::Session);
+    let home = Home::adopted(&portal);
+    let shown = |home: &Home| {
+        let out = home.lrfl(&["--profile", "home", "--json", "config", "show"]);
+        serde_json::from_slice::<Value>(&out.success().get_output().stdout).unwrap()
+    };
+    assert_eq!(shown(&home)["default_account"], "1234567-8");
+    let said = text(
+        &home
+            .lrfl(&["--profile", "home", "config", "clear"])
+            .success(),
+    );
+    assert!(said.contains("still names 1234567-8"), "{said}");
+    assert!(shown(&home)["default_account"].is_null());
+    // Another profile change does not bring it back.
+    home.lrfl(&["profiles", "add", "work"]).success();
+    assert!(shown(&home)["default_account"].is_null());
+    let v: Value = serde_json::from_slice(
+        &home
+            .lrfl(&["--json", "config", "show"])
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(v["profiles"], json!(["home", "work"]), "{v}");
+    assert!(
+        v.get("email").is_none() && v["default_account"].is_null(),
+        "{v}"
+    );
+}
+
+/// What the releases before 0.9.0 took: `--email` on another command is refused with
+/// the way on, and a removed variable is named once on stderr.
+#[test]
+fn what_is_no_longer_taken_says_what_to_do_instead() {
+    let portal = Portal::start(Answer::Session);
+    let home = Home::adopted(&portal);
+    let said = text(
+        &home
+            .lrfl(&["--email", "me@example.com", "balance", "1234567-8"])
+            .code(2),
+    );
+    assert!(said.contains("auth login --email"), "{said}");
+    let out = Command::cargo_bin("lrfl")
+        .unwrap()
+        .env("HOME", home.dir.path())
+        .env("XDG_CONFIG_HOME", home.dir.path())
+        .env("LRFL_TEST_KEYS", "1")
+        .env("LRFL_TEST_PORTAL", &home.portal)
+        .env("LRFL_ACCOUNT", "1234567-8")
+        .args(["--json", "balance", "1234567-8"])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert_eq!(
+        stderr.matches("$LRFL_ACCOUNT is no longer read").count(),
+        1,
+        "{stderr}"
+    );
 }

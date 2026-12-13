@@ -116,7 +116,7 @@ in, later commands send nothing and stop with one of these reasons:
 
 | `error.reason` | What to do |
 |---|---|
-| `password_refused` | the portal refused it (HTTP 400): `lrfl --profile <NAME> auth login` with the password you use at the portal |
+| `password_refused` | the portal refused it (HTTP 400 or 401): `lrfl --profile <NAME> auth login` with the password you use at the portal |
 | `account_locked` | unlock the login at the portal, then `lrfl --profile <NAME> auth retry` |
 | `password_needs_person` | an expired or temporary password: finish it at the portal, then `auth retry` |
 | `password_outcome_unknown` | no answer, or HTTP 500: sent once more after about 15 minutes, then not again until `auth retry` |
@@ -134,6 +134,15 @@ instead of waiting.
 portal, the next command tries again at once. With `--json`, `auth status` has
 `password_block` while a try holds the password back.
 
+The JSON documents of `auth`:
+
+| Command | Document |
+|---|---|
+| `auth status --json` | `auth-status/v1`, extended with `profile`, and with `password_block` and `mismatch` when there is one |
+| `auth login --json` | `{login, profile, logged_in, store}`; `store` is `keychain` for the profile that adopted the login from before 0.9.0, `vault` for any other |
+| `auth logout --json` | `{removed, profile, login, connector_token_removed}`; `profile` is new |
+| `auth retry`, `auth key`, `auth reset` | new: `auth-retry/v1`, `auth-key/v1`, `auth-reset/v1` |
+
 `lrfl --profile <NAME> auth key` reads the keychain items the profile needs, so that a
 new build's dialogs are answered at the screen; without a terminal a keychain read ends
 after 60 seconds with exit 3 (`key_not_read`). `lrfl auth reset` removes every stored
@@ -150,8 +159,10 @@ Then pass `--profile home` wherever a command names no account. The password sta
 its keychain item (`com.piekstra.loxahatchee-river-fl`, named by the login), and the
 login and account stay in `~/.config/loxahatchee-cli/session-email` and `account`;
 `config.json` beside them holds the profiles. `$LRFL_EMAIL`, `$LRFL_PASSWORD` and
-`$LRFL_ACCOUNT` are no longer read by the commands, and `--email` is a flag of `auth
-login` alone. **Going back**: install the earlier release; it finds the password and
+`$LRFL_ACCOUNT` are no longer read by the commands, and say so on stderr when set; `--email`
+is taken by `auth login` alone, and any other command refuses it with the way on.
+`profiles adopt` takes over the account of the release before once; `config clear` then
+clears it for good. **Going back**: install the earlier release; it finds the password and
 both files, and ignores `config.json`. If this release recorded a refused password and
 the earlier one stored another meanwhile, commands stay stopped after the next upgrade
 until `auth retry` or `auth login`.

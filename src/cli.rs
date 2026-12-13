@@ -39,6 +39,11 @@ pub struct Cli {
     #[command(flatten)]
     pub profile: ProfileArg,
 
+    /// The portal login (email), for `auth login` of a profile that has none. Any other
+    /// command refuses it: it takes the login of `--profile`.
+    #[arg(long, global = true, value_name = "EMAIL")]
+    pub email: Option<String>,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -183,7 +188,7 @@ pub enum Command {
     /// Hidden alias for `auth login` (the canonical piekstra-cli/1 spelling),
     /// kept for back-compat.
     #[command(hide = true)]
-    Login(LoginArgs),
+    Login,
 
     /// Hidden alias for `auth logout`, kept for back-compat.
     #[command(hide = true)]
@@ -292,8 +297,9 @@ pub enum DocumentsCmd {
 #[derive(Subcommand, Debug)]
 pub enum AuthCmd {
     /// Store the profile's portal password with the try it gets: one the portal refuses
-    /// is kept on record, and nothing sends it again.
-    Login(LoginArgs),
+    /// is kept on record, and nothing sends it again. `--email` names the login of a
+    /// profile that has none.
+    Login,
     /// Remove the profile's stored password; nothing is sent to the portal. `--forget`
     /// also removes the `mcp --http` connector token.
     Logout(pk_cli_auth::LogoutArgs),
@@ -310,14 +316,6 @@ pub enum AuthCmd {
     /// Remove every stored password and the vault's key, for every profile, and the
     /// passwords from before profiles. Asks first.
     Reset(pk_cli_auth::reset::ResetArgs),
-}
-
-#[derive(clap::Args, Debug, Clone)]
-pub struct LoginArgs {
-    /// The portal login (email) of the profile, when it has none yet. The profile that
-    /// adopted the login from before profiles keeps that one.
-    #[arg(long, value_name = "EMAIL")]
-    pub email: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]

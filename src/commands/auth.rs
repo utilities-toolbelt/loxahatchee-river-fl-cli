@@ -8,7 +8,7 @@ use pk_cli_auth::{AuthMethod, AuthStatus};
 use pk_cli_core::confirm;
 use serde_json::json;
 
-use crate::cli::{AuthCmd, LoginArgs, BIN};
+use crate::cli::{AuthCmd, BIN};
 use crate::commands::Ctx;
 use crate::config::{self, Config, Settings};
 use crate::credentials::Credentials;
@@ -19,7 +19,7 @@ use crate::util;
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), AppError> {
     match cmd {
-        AuthCmd::Login(args) => login(ctx, args),
+        AuthCmd::Login => login(ctx),
         AuthCmd::Logout(args) => logout(ctx, args.forget),
         AuthCmd::Status => status(ctx),
         AuthCmd::Whoami => whoami(ctx),
@@ -144,10 +144,10 @@ fn keep_email(s: &Signin<'_>, email: &str) -> Result<String, AppError> {
 
 /// `auth login`: the password given is stored with the try it gets, so one the portal
 /// refuses is on record and nothing sends it again.
-pub fn login(ctx: &Ctx, args: &LoginArgs) -> Result<(), AppError> {
+pub fn login(ctx: &Ctx) -> Result<(), AppError> {
     ctx.signin(|s| {
         s.store.before_signin(&s.profile)?;
-        let login = email(s, args.email.as_deref())?;
+        let login = email(s, ctx.cli.email.as_deref())?;
         let password = util::read_password(&format!("Password for {login}: "))?;
         if password.is_empty() {
             return Err(AppError::Usage(
@@ -163,7 +163,13 @@ pub fn login(ctx: &Ctx, args: &LoginArgs) -> Result<(), AppError> {
         if ctx.json {
             println!(
                 "{}",
-                json!({ "login": login, "profile": s.name().as_str(), "logged_in": true })
+                json!({
+                    "login": login,
+                    "profile": s.name().as_str(),
+                    "logged_in": true,
+                    // Where the password is: the item from before profiles, or the vault.
+                    "store": if s.profile.legacy_credential().is_some() { "keychain" } else { "vault" },
+                })
             );
         } else if !ctx.quiet {
             println!(

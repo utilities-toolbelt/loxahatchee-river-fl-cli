@@ -19,7 +19,32 @@ fn common(cli: &Cli) -> pk_cli_core::CommonArgs {
     }
 }
 
+/// The variables the releases before 0.9.0 read: set, each says once what to do instead.
+fn removed_variables() {
+    for (var, instead) in [
+        ("LRFL_EMAIL", "a profile's login: `lrfl --profile <NAME> auth login --email <EMAIL>`"),
+        ("LRFL_PASSWORD", "a profile's stored password: `lrfl --profile <NAME> auth login`"),
+        (
+            "LRFL_ACCOUNT",
+            "the account as an argument, or a profile's: `lrfl --profile <NAME> config set-account`",
+        ),
+    ] {
+        if std::env::var_os(var).is_some() {
+            eprintln!("warning: ${var} is no longer read; use {instead}");
+        }
+    }
+}
+
 fn run(cli: Cli) -> Result<(), AppError> {
+    removed_variables();
+    if cli.email.is_some() && !matches!(cli.command, Command::Login | Command::Auth(AuthCmd::Login))
+    {
+        return Err(AppError::Usage(
+            "--email is a flag of `auth login` alone: a command takes the login of `--profile`"
+                .into(),
+        )
+        .with_remedy("`lrfl --profile <NAME> auth login --email <EMAIL>`"));
+    }
     // `completions` only needs the clap command definition, not a client/session.
     if let Command::Completions { shell } = &cli.command {
         return commands::completions::run(*shell);
@@ -85,7 +110,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
             },
             &common(&cli),
         ),
-        Command::Login(args) => commands::auth::login(&ctx, args),
+        Command::Login => commands::auth::login(&ctx),
         Command::Logout => commands::auth::logout(&ctx, false),
         Command::Whoami => commands::auth::whoami(&ctx),
         Command::Info => unreachable!("served before the context"),

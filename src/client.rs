@@ -462,9 +462,6 @@ impl Wipp {
     }
 }
 
-/// Turn a failed FIS login response into a friendly message. FIS surfaces some
-/// states as `CCnnnn` error codes; a 401/500 on hop 1 is almost always a wrong
-/// login name or password.
 /// What hop 1's refusal says of the password. A 400 or 401 is the portal's answer to
 /// wrong credentials, and a text with "lock" a locked login. An expired or temporary
 /// password needs a person at the portal. A 500 is sometimes the portal's answer to wrong
@@ -488,6 +485,9 @@ fn judged(status: u16, body: &Value) -> Unsigned {
     Unsigned::because(why, e.because(why.reason()))
 }
 
+/// Turn a failed FIS login response into a friendly message. FIS surfaces some
+/// states as `CCnnnn` error codes; a 400, 401 or 500 on hop 1 is almost always a
+/// wrong login name or password.
 fn fis_error(status: u16, body: &Value) -> String {
     let code = body.get("errorCode").and_then(Value::as_str).unwrap_or("");
     match code {
@@ -738,5 +738,34 @@ mod tests {
     #[test]
     fn real_pdf_bytes_with_missing_content_type_pass() {
         assert!(looks_like_real_pdf(b"%PDF-1.7\n", ""));
+    }
+
+    /// Every row of the mapping, the order of the arms included: an expired or
+    /// temporary password needs a person whatever the status says.
+    #[test]
+    fn each_answer_of_hop_one_is_judged_as_the_readme_says() {
+        use pk_cli_auth::password_guard::Why;
+        use serde_json::json;
+        let locked = json!({"message": "The user account is locked"});
+        for (status, body, why) in [
+            (400, json!({}), Some(Why::Refused)),
+            (401, json!({}), Some(Why::Refused)),
+            (400, locked.clone(), Some(Why::Locked)),
+            (401, locked.clone(), Some(Why::Locked)),
+            (403, locked.clone(), Some(Why::Locked)),
+            (403, json!({}), None),
+            (400, json!({"errorCode": "CC0206"}), Some(Why::NeedsPerson)),
+            (401, json!({"errorCode": "CC0219"}), Some(Why::NeedsPerson)),
+            (
+                400,
+                json!({"errorCode": "CC0206", "message": "locked"}),
+                Some(Why::NeedsPerson),
+            ),
+            (500, json!({}), Some(Why::OutcomeUnknown)),
+            (503, json!({}), None),
+            (302, json!({}), None),
+        ] {
+            assert_eq!(super::judged(status, &body).why, why, "{status} {body}");
+        }
     }
 }

@@ -19,6 +19,17 @@
   "Upgrading the extension"); the old extension keeps working until then.
 - `auth logout` removes the profile's password; `--forget` also removes the `mcp --http`
   token, and no longer the default account.
+- `config show --json` keeps `default_account` and `path`. With `--profile` it adds
+  `profile` and `email`; without it, `default_account` is null and `profiles` lists the
+  profile names, no logins. Its text form is lines again, not JSON.
+- `auth login --json` keeps `store`: `keychain` for the adopted profile, `vault` for any
+  other. It adds `profile`. `auth logout --json` adds `profile`.
+- `--email` on any command but `auth login` is refused with the way on, and
+  `$LRFL_EMAIL`, `$LRFL_PASSWORD` and `$LRFL_ACCOUNT`, when set, are named once on stderr
+  as no longer read.
+- `profiles adopt` takes over the account saved before profiles once; the plain file is
+  not read after that, so `config clear` clears for good, and says when that file still
+  names one.
 
 **The stored password**
 
