@@ -225,8 +225,8 @@ go to **stderr**, so `| jq` is always safe.
 `lrfl mcp` serves four read-only tools to Claude over MCP: `loxahatchee_balance`,
 `loxahatchee_bills`, `loxahatchee_payments` and `loxahatchee_usage`. Nothing can make
 a payment or change your account. The tools read an account by its number, as the
-commands do, so they need no sign-in and hold no password; set a default, or name the
-number when you ask. Bills are the current period and up to three before it. Usage
+commands do, so they need no sign-in and hold no password. A request names the
+account, or the server's `--profile` gives its account as the default. Bills are the current period and up to three before it. Usage
 exists only for metered services, in the district's own meter units.
 
 **Claude Code.** After `lrfl --profile home config set-account 1234567-0`:
@@ -235,8 +235,8 @@ exists only for metered services, in the district's own meter units.
 claude mcp add loxahatchee -- lrfl mcp --profile home
 ```
 
-Without `--profile` a call reads the account it names, else `$LRFL_ACCOUNT`, else, while
-no profile exists, the default saved before profiles.
+Without `--profile` there is no default: every request names its account. No variable
+or file chooses one.
 
 Or install the `loxahatchee-river-fl-cli` plugin from
 [claude-plugins](https://github.com/piekstra/claude-plugins), which runs the same
@@ -244,10 +244,22 @@ command.
 
 **Claude Desktop.** Download `lrfl-<version>.mcpb` from the
 [latest release](https://github.com/utilities-toolbelt/loxahatchee-river-fl-cli/releases/latest)
-and open it. It asks for an lrfl profile or an account number, and nothing else. With
-the profile filled it passes `--profile` and reads that profile's account; left empty,
-it passes the account to the bundled `lrfl` as `$LRFL_ACCOUNT`. An extension from before
-0.9.0 keeps working: it never used a profile.
+and open it. It asks for an lrfl profile and nothing else. Filled, it passes
+`--profile` and that profile's account is the default; left empty, every request names
+its account.
+
+**Upgrading the extension from a release before 0.9.0.** The old one keeps working until
+you install the new one: it bundles its own `lrfl`. The new one has no account field.
+Before installing it, give a profile the account it read:
+
+```sh
+lrfl profiles adopt home                           # or: lrfl profiles add home
+lrfl --profile home config set-account 1234567-0   # the account the extension had
+```
+
+Then install the new `.mcpb` and put `home` in its "lrfl profile" field (Settings >
+Extensions > Loxahatchee > Configure). Or leave the field empty and name the account in
+each request.
 
 Any other MCP client that launches a local server can run `lrfl mcp`.
 

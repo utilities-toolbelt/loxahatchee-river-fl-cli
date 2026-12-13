@@ -11,9 +11,12 @@
   none and reads no keychain item.
 - **Run `lrfl profiles adopt <NAME>` once**, then `lrfl --profile <NAME> auth key` at the
   screen. See "Upgrading" in the README, the way back included.
-- `$LRFL_EMAIL`, `$LRFL_PASSWORD` and `$LRFL_ACCOUNT` are no longer read by the
-  commands; `--email` is a flag of `auth login` alone. `lrfl mcp` still reads
-  `$LRFL_ACCOUNT`, the Claude Desktop extension's.
+- `$LRFL_EMAIL`, `$LRFL_PASSWORD` and `$LRFL_ACCOUNT` are no longer read, by the
+  commands or by `lrfl mcp`; `--email` is a flag of `auth login` alone.
+- **The Claude Desktop extension has an lrfl profile field instead of an account
+  field.** Filled, that profile's account is the default; empty, every request names
+  its account. Before installing it, give a profile the extension's account (README,
+  "Upgrading the extension"); the old extension keeps working until then.
 - `auth logout` removes the profile's password; `--forget` also removes the `mcp --http`
   token, and no longer the default account.
 
@@ -31,7 +34,6 @@
 
 - Several logins side by side: `lrfl profiles add|list|rename|remove|adopt|leftovers`.
 - `auth retry`, `auth key`, `auth reset`.
-- The Claude Desktop extension has a field for an lrfl profile.
 - cli-common v0.57.0, up from v0.29.0.
 
 ## v0.8.4 — 2026-11-04

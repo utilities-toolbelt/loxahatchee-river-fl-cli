@@ -26,16 +26,12 @@ use crate::acct::AccountId;
 use crate::bills::{self, BillPeriod};
 use crate::cli::{Cli, BIN};
 use crate::client::Wipp;
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::error::AppError;
 use crate::formatter;
 use crate::model::Payment;
 use crate::util;
 use pk_cli_config::profile::Pinned;
-
-/// The default account's environment variable, which a Claude Desktop
-/// extension's settings fill in.
-const ACCOUNT_ENV: &str = "LRFL_ACCOUNT";
 
 /// How far back payments go when a call names no `since`, as `lrfl history`.
 const PAYMENT_YEARS: u32 = 3;
@@ -71,7 +67,7 @@ fn with_source<P: Portal>(source: LoxSource<P>) -> UtilityTools<LoxSource<P>> {
     .instructions(
         "Loxahatchee River District access here is read-only: no tool can make a payment or \
          change anything. An account is read by its number, NNNNNNN-N, which a call names unless \
-         a default is set. Bills are the current period and up to three before it, which is all \
+         the server was started for an lrfl profile that has one. Bills are the current period and up to three before it, which is all \
          the district reports here. Usage exists only for metered services, in the district's \
          own meter units, so an unmetered account has none.",
     );
@@ -81,8 +77,8 @@ fn with_source<P: Portal>(source: LoxSource<P>) -> UtilityTools<LoxSource<P>> {
 /// The district reads the tools need. The JSON is the district's own, as the
 /// models parse it.
 pub trait Portal {
-    /// The account of `--profile`; else `$LRFL_ACCOUNT`, the extension's; else, while no
-    /// profile exists, the default saved before profiles.
+    /// The account of `--profile`. Without one there is no default: a request names its
+    /// account, so no setting nobody sees chooses one.
     fn default_account(&self) -> Result<Option<String>, AppError>;
     fn utility_account(&self, id: &AccountId) -> Result<Value, AppError>;
     fn payment_history(&self, id: &AccountId, after: &str) -> Result<Value, AppError>;
@@ -97,20 +93,12 @@ pub struct LivePortal {
 
 impl Portal for LivePortal {
     fn default_account(&self) -> Result<Option<String>, AppError> {
+        let Some(pinned) = &self.profile else {
+            return Ok(None);
+        };
         let cfg = Config::load()?;
-        if let Some(pinned) = &self.profile {
-            let profile = pinned.now(&cfg.profiles, BIN)?;
-            return cfg.account(&profile);
-        }
-        let env = std::env::var(ACCOUNT_ENV)
-            .ok()
-            .filter(|a| !a.trim().is_empty());
-        Ok(env.or_else(|| {
-            cfg.profiles
-                .is_empty()
-                .then(config::legacy::account)
-                .flatten()
-        }))
+        let profile = pinned.now(&cfg.profiles, BIN)?;
+        cfg.account(&profile)
     }
 
     fn utility_account(&self, id: &AccountId) -> Result<Value, AppError> {

@@ -61,10 +61,10 @@ fn the_manifest_lists_exactly_the_served_tools() {
     assert_eq!(listed, served);
 }
 
-/// The settings form's account reaches the binary through the variable it reads,
-/// on every platform. It is the only setting, and it is no secret.
+/// The settings form's profile reaches the binary as `--profile`, on every platform. It
+/// is the only setting, and no variable chooses an account.
 #[test]
-fn every_platform_passes_the_account_as_the_variable_the_binary_reads() {
+fn every_platform_passes_the_profile_and_no_account() {
     let m = manifest();
     let config = &m["server"]["mcp_config"];
     let mut configs = vec![config.clone()];
@@ -84,16 +84,10 @@ fn every_platform_passes_the_account_as_the_variable_the_binary_reads() {
                 .starts_with("${__dirname}/server/"),
             "{c}"
         );
-        assert_eq!(
-            c["env"],
-            json!({"LRFL_ACCOUNT": "${user_config.account}"}),
-            "{c}"
-        );
+        assert!(c.get("env").is_none(), "{c}");
     }
     let settings = m["user_config"].as_object().unwrap();
-    assert_eq!(settings.keys().collect::<Vec<_>>(), ["profile", "account"]);
-    // Empty, the extension reads the account below; filled, that profile's.
+    assert_eq!(settings.keys().collect::<Vec<_>>(), ["profile"]);
+    // Empty, every request names its account; filled, that profile's is the default.
     assert_eq!(settings["profile"]["default"], "");
-    assert_eq!(settings["account"]["required"], false);
-    assert!(settings["account"].get("sensitive").is_none());
 }

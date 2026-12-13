@@ -55,8 +55,9 @@ the server signs in nowhere, reads no password and holds none, whether or not yo
 run `lrfl auth login`. A call may name any account number, as `lrfl balance <ACCOUNT>`
 may, because the district answers that lookup without a sign-in.
 
-The Claude Desktop extension (`.mcpb`) takes an lrfl profile or an account number,
-and reads no keychain item: a profile gives only its account.
+The Claude Desktop extension (`.mcpb`) takes an lrfl profile and nothing else, and
+reads no keychain item: a profile gives only its account. No variable or file chooses
+an account for the server.
 
 `lrfl mcp --http --port <PORT>` serves the same tools over HTTP for the user's own
 Cloudflare Worker, which reaches it through the user's own Cloudflare Tunnel
