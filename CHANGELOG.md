@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.1 — unreleased
+
+- Built on cli-common v0.60.0: `self-update` re-signs with the Apple Development identity when
+  the keychain has one, else `pk-cli-codesign`, and keeps the code identifier `lrfl`. It used to
+  put every update back on `pk-cli-codesign`, so each update raised the keychain dialog again.
+
 ## v0.9.0 — 2026-12-13
 
 **Breaking**
