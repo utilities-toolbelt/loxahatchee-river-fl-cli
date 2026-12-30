@@ -55,7 +55,7 @@ jobs:
           # backend). See deny.toml for the rationale. RUSTSEC-2026-0724, -0740
           # and -0741 (zbus 4, zvariant 4) are in Cargo.lock only through
           # keyring 3's `async-secret-service`, which is off: `cargo tree -i
-          # zbus@4.4.0 --target all --all-features` prints nothing. cargo-deny,
+          # zbus --target all --all-features` prints nothing. cargo-deny,
           # which checks what is built, ignores none of them.
           ignore: RUSTSEC-2026-0194,RUSTSEC-2026-0195,RUSTSEC-2025-0119,RUSTSEC-2026-0192,RUSTSEC-2026-0724,RUSTSEC-2026-0740,RUSTSEC-2026-0741
       - name: cargo-deny
